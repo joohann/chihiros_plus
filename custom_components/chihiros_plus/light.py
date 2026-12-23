@@ -60,6 +60,10 @@ async def async_setup_entry(
     )
     platform.async_register_entity_service("emergency_off", {}, "async_service_emergency_off")
     platform.async_register_entity_service("sync_time", {}, "async_service_sync_time")
+    platform.async_register_entity_service("start_rainbow", {}, "async_service_start_rainbow")
+    platform.async_register_entity_service("stop_rainbow", {}, "async_service_stop_rainbow")
+    platform.async_register_entity_service("toggle_rainbow", {}, "async_service_toggle_rainbow")
+    platform.async_register_entity_service("toggle_output", {}, "async_service_toggle_output")
 
 
 def _pct_to_255(pct: int) -> int:
@@ -142,6 +146,18 @@ class ChihirosLight(ChihirosEntity, LightEntity):
 
     async def async_service_sync_time(self) -> None:
         await self.coordinator.async_sync_time()
+
+    async def async_service_start_rainbow(self) -> None:
+        await self.coordinator.async_start_rainbow()
+
+    async def async_service_stop_rainbow(self) -> None:
+        await self.coordinator.async_stop_rainbow()
+
+    async def async_service_toggle_rainbow(self) -> None:
+        await self.coordinator.async_toggle_rainbow()
+
+    async def async_service_toggle_output(self) -> None:
+        await self.coordinator.async_toggle_output()
 
     @callback
     def _handle_coordinator_update(self) -> None:

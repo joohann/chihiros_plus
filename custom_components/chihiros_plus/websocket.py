@@ -31,6 +31,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_moonlight)
     websocket_api.async_register_command(hass, ws_set_sidebar)
     websocket_api.async_register_command(hass, ws_set_maintenance)
+    websocket_api.async_register_command(hass, ws_set_rainbow)
+    websocket_api.async_register_command(hass, ws_toggle_rainbow)
     websocket_api.async_register_command(hass, ws_set_tank)
     websocket_api.async_register_command(hass, ws_complete_onboarding)
     websocket_api.async_register_command(hass, ws_start_treatment)
@@ -203,6 +205,45 @@ async def ws_set_maintenance(hass, connection, msg: dict[str, Any]) -> None:
         connection.send_error(msg["id"], "not_found", "Unknown device")
         return
     await coordinator.async_set_maintenance(msg["enable"])
+    connection.send_result(msg["id"], coordinator.snapshot())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "chihiros_plus/set_rainbow",
+        vol.Required("entry_id"): str,
+        vol.Required("enabled"): bool,
+        vol.Optional("cycle_seconds"): vol.All(int, vol.Range(min=10, max=600)),
+        vol.Optional("step_seconds"): vol.All(int, vol.Range(min=1, max=10)),
+        vol.Optional("brightness"): vol.All(int, vol.Range(min=1, max=100)),
+        vol.Optional("duration_minutes"): vol.All(int, vol.Range(min=5, max=480)),
+    }
+)
+@websocket_api.async_response
+async def ws_set_rainbow(hass, connection, msg: dict[str, Any]) -> None:
+    coordinator = _coordinator(hass, msg["entry_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "Unknown device")
+        return
+    params = {
+        key: msg[key]
+        for key in ("cycle_seconds", "step_seconds", "brightness", "duration_minutes")
+        if key in msg
+    }
+    await coordinator.async_set_rainbow(msg["enabled"], **params)
+    connection.send_result(msg["id"], coordinator.snapshot())
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "chihiros_plus/toggle_rainbow", vol.Required("entry_id"): str}
+)
+@websocket_api.async_response
+async def ws_toggle_rainbow(hass, connection, msg: dict[str, Any]) -> None:
+    coordinator = _coordinator(hass, msg["entry_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "Unknown device")
+        return
+    await coordinator.async_toggle_rainbow()
     connection.send_result(msg["id"], coordinator.snapshot())
 
 

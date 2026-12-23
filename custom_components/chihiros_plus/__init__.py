@@ -47,6 +47,7 @@ def _platforms():
         Platform.NUMBER,
         Platform.SELECT,
         Platform.BUTTON,
+        Platform.SWITCH,
     ]
 
 

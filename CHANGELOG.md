@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.8.7 — Rainbow overlay inside the integration
+
+### Summary
+
+The hue-cycling rainbow moved from a Home Assistant script into the
+integration as a manual overlay, and the physical button now toggles the lamp
+through a single integration call.
+
+### What changed
+
+- **Rainbow overlay:** an internal renderer updates the hue faster than the
+  30 s coordinator interval, with persisted period / step / brightness /
+  duration parameters. It never changes the selected program, schedule or
+  treatment; stopping it (or its duration expiring) returns straight to the
+  current schedule.
+- **Manual off stays manual:** the button turns a lit lamp off as an overlay
+  (schedule keeps running and is not rewritten); pressing it again when dark
+  starts the rainbow. A 1 s debounce collapses one press's Z2M event burst.
+- **HA interface:** `switch.*_rainbow`, four rainbow `number` entities,
+  services `start_rainbow` / `stop_rainbow` / `toggle_rainbow` /
+  `toggle_output`, and a Rainbow card in the panel via new websocket commands.
+- **Restart behaviour:** an active rainbow resumes with the remaining duration;
+  an already-expired run falls back to the schedule.
+- **has-pzd cleanup:** the rainbow script, timer and input helpers are gone; a
+  minimal automation only forwards the button to `chihiros_plus.toggle_output`.
+
 ## v0.8.6 — No more silent stalls when Bluetooth hangs
 
 ### Summary

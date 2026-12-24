@@ -10,6 +10,7 @@ from chihiros_plus.mode_state import (
     MODE_MANUAL,
     MODE_OFF,
     MODE_PROGRAM,
+    MODE_RAINBOW,
     persist_mode_options,
     restore_mode,
 )
@@ -83,3 +84,30 @@ def test_active_treatment_forces_program_over_saved_manual():
     opts = persist_mode_options(BASE, MODE_MANUAL, (10, 20, 30, 40))
     opts["treatment"] = {"program": "blackout", "days": 3, "started": "2026-09-01T00:00:00+00:00"}
     assert _restart(opts) == (MODE_PROGRAM, None)
+
+def test_rainbow_mode_persists_start_time_and_drops_manual_colour():
+    opts = persist_mode_options(
+        BASE, MODE_RAINBOW, (1, 2, 3, 4), "2026-12-23T07:00:00+00:00"
+    )
+    assert opts["mode"] == MODE_RAINBOW
+    assert opts["rainbow_started"] == "2026-12-23T07:00:00+00:00"
+    assert "manual" not in opts
+    assert _restart(opts) == (MODE_PROGRAM, None)  # coordinator resolves rainbow
+
+
+def test_program_mode_clears_saved_rainbow_start():
+    active = persist_mode_options(
+        BASE, MODE_RAINBOW, OFF, "2026-12-23T07:00:00+00:00"
+    )
+    opts = persist_mode_options(active, MODE_PROGRAM, OFF)
+    assert "rainbow_started" not in opts
+    assert _restart(opts) == (MODE_PROGRAM, None)
+
+
+def test_off_mode_clears_saved_rainbow_start():
+    active = persist_mode_options(
+        BASE, MODE_RAINBOW, OFF, "2026-12-23T07:00:00+00:00"
+    )
+    opts = persist_mode_options(active, MODE_OFF, OFF)
+    assert "rainbow_started" not in opts
+    assert _restart(opts) == (MODE_OFF, OFF)

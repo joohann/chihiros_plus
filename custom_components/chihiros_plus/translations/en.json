@@ -89,6 +89,23 @@
       },
       "white": {
         "name": "White"
+      },
+      "rainbow_cycle_seconds": {
+        "name": "Rainbow period"
+      },
+      "rainbow_step_seconds": {
+        "name": "Rainbow step"
+      },
+      "rainbow_brightness": {
+        "name": "Rainbow brightness"
+      },
+      "rainbow_duration_minutes": {
+        "name": "Rainbow duration"
+      }
+    },
+    "switch": {
+      "rainbow": {
+        "name": "Rainbow"
       }
     },
     "button": {
@@ -169,6 +186,22 @@
     "sync_time": {
       "name": "Sync time",
       "description": "Push Home Assistant's local time to the lamp's internal clock."
+    },
+    "start_rainbow": {
+      "name": "Start rainbow",
+      "description": "Start the manual rainbow overlay without changing the selected program or schedule."
+    },
+    "stop_rainbow": {
+      "name": "Stop rainbow",
+      "description": "Stop the rainbow overlay and immediately return to the current schedule."
+    },
+    "toggle_rainbow": {
+      "name": "Toggle rainbow",
+      "description": "Turn the rainbow overlay on or off."
+    },
+    "toggle_output": {
+      "name": "Toggle lamp output",
+      "description": "Physical-button logic: if the lamp is lit, turn it off manually; if it is dark, start the rainbow overlay."
     }
   },
   "options": {

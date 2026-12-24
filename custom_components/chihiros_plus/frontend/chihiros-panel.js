@@ -401,6 +401,14 @@ class ChihirosPanel extends HTMLElement {
     if (!Array.isArray(dev.desired)) dev.desired = [0, 0, 0, 0];
     if (!Number.isFinite(dev.brightness)) dev.brightness = 0;
     const off = dev.brightness === 0;
+    const rb = dev.rainbow || {};
+    const rbActive = !!rb.active;
+    const rbCycle = Number.isFinite(rb.cycle_seconds) ? rb.cycle_seconds : 60;
+    const rbStep = Number.isFinite(rb.step_seconds) ? rb.step_seconds : 1;
+    const rbBrightness = Number.isFinite(rb.brightness) ? rb.brightness : 100;
+    const rbDuration = Number.isFinite(rb.duration_minutes) ? rb.duration_minutes : 120;
+    const rbRemain = rbActive && Number.isFinite(rb.remaining_seconds)
+      ? fmtDuration(rb.remaining_seconds) : "";
     // First-time setup: while any lamp is un-onboarded (or a wizard is in
     // progress), show the guided wizard instead of the full controls.
     if (this._wiz || this._pendingLamps().length) { this._renderWizard(); return; }
@@ -430,7 +438,7 @@ class ChihirosPanel extends HTMLElement {
         <div class="herotop">
           <span class="now">
             <span class="badge">● LIVE</span>
-            <span class="phase">${esc(dev.program_name)} <small>· ${esc(dev.phase)}</small></span>
+            <span class="phase">${rbActive ? "Rainbow" : esc(dev.program_name)} <small>· ${esc(dev.phase)}</small></span>
           </span>
           <button class="preview" id="preview">▶ Preview</button>
         </div>
@@ -466,6 +474,23 @@ class ChihirosPanel extends HTMLElement {
         <div class="ctl maint" id="maint">
           <span class="ctxt"><small>Maintenance</small><b>${dev.maintenance ? "On · white 100%" : "Off"}</b></span>
           <span class="go">${dev.maintenance ? "Stop" : "Start"}</span>
+        </div>
+      </section>
+
+      <section class="card ctlcard">
+        <div class="ctl maint" id="rainbow">
+          <span class="ctxt"><small>Rainbow overlay</small><b>${rbActive ? `On · ${rbRemain}` : "Off"}</b></span>
+          <span class="go">${rbActive ? "Stop" : "Start"}</span>
+        </div>
+        <div class="rainbowopts">
+          <label class="field"><span>Period, s</span>
+            <input type="number" id="rb-cycle" min="10" max="600" step="5" value="${rbCycle}"></label>
+          <label class="field"><span>Step, s</span>
+            <input type="number" id="rb-step" min="1" max="10" step="1" value="${rbStep}"></label>
+          <label class="field"><span>Brightness, %</span>
+            <input type="number" id="rb-brightness" min="1" max="100" step="1" value="${rbBrightness}"></label>
+          <label class="field"><span>Duration, min</span>
+            <input type="number" id="rb-duration" min="5" max="480" step="5" value="${rbDuration}"></label>
         </div>
       </section>
 
@@ -602,6 +627,17 @@ class ChihirosPanel extends HTMLElement {
     const maint = this.shadowRoot.getElementById("maint");
     if (maint) maint.addEventListener("click", () => this._setMaintenance(!this._dev().maintenance));
 
+    const rbToggle = this.shadowRoot.getElementById("rainbow");
+    if (rbToggle) rbToggle.addEventListener("click", () => this._setRainbow(!(this._dev().rainbow || {}).active));
+    const rbField = (id, key) => {
+      const el = this.shadowRoot.getElementById(id);
+      if (el) el.addEventListener("change", () => this._setRainbowParams({ [key]: parseInt(el.value, 10) }));
+    };
+    rbField("rb-cycle", "cycle_seconds");
+    rbField("rb-step", "step_seconds");
+    rbField("rb-brightness", "brightness");
+    rbField("rb-duration", "duration_minutes");
+
     const startTreat = this.shadowRoot.getElementById("starttreat");
     if (startTreat) startTreat.addEventListener("click", () => {
       const days = parseFloat(this.shadowRoot.getElementById("treatdays").value) || 3;
@@ -695,6 +731,42 @@ class ChihirosPanel extends HTMLElement {
       await this._fanout((id) => ({ type: "chihiros_plus/stop_treatment", entry_id: id }));
     } catch (err) { this._toast("Could not stop", "error"); }
     await this._load();
+  }
+
+  async _setRainbow(enabled) {
+    this._lastInteraction = Date.now();
+    this._members().forEach((d) => {
+      const current = d.rainbow || {};
+      d.rainbow = {
+        ...current,
+        active: enabled,
+        remaining_seconds: enabled ? (current.duration_minutes || 120) * 60 : 0,
+      };
+    });
+    this._render();
+    this._toast(enabled ? "Rainbow overlay on" : "Rainbow overlay off");
+    try {
+      await this._fanout((id) => ({ type: "chihiros_plus/set_rainbow", entry_id: id, enabled }));
+    } catch (err) {
+      this._toast("Could not change rainbow", "error");
+      await this._load();
+    }
+  }
+
+  async _setRainbowParams(patch) {
+    this._lastInteraction = Date.now();
+    const active = !!((this._dev().rainbow || {}).active);
+    this._members().forEach((d) => {
+      d.rainbow = { ...(d.rainbow || {}), ...patch };
+    });
+    this._render();
+    try {
+      await this._fanout((id) => ({
+        type: "chihiros_plus/set_rainbow", entry_id: id, enabled: active, ...patch,
+      }));
+    } catch (err) {
+      this._toast("Could not save rainbow setting", "error");
+    }
   }
 
   async _setMaintenance(enable) {
@@ -1345,6 +1417,14 @@ class ChihirosPanel extends HTMLElement {
   }
 }
 
+function fmtDuration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  if (m) return `${m}m`;
+  return `${s}s`;
+}
 function minToTime(m) {
   m = ((Math.round(m) % 1440) + 1440) % 1440;
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
@@ -1456,6 +1536,7 @@ const STYLES = `
   .mrowname { flex:1; font-size:14.5px; font-weight:600; }
   .go { flex:none; font-size:13.5px; font-weight:600; color:var(--chihiros-accent); }
   .ctl.maint .go { color:var(--chihiros-accent); }
+  .rainbowopts { display:flex; gap:14px; flex-wrap:wrap; padding:0 20px 18px; }
   .chev { flex:none; color:var(--secondary-text-color); font-size:14px; }
   .progopts { padding:0 20px 18px; }
   .setbody { border-top:1px solid var(--divider-color); }
@@ -1584,7 +1665,7 @@ const STYLES = `
   .field { display:flex; flex-direction:column; gap:8px; flex:1; min-width:150px;
     font-size:12.5px; font-weight:600; color:var(--secondary-text-color); }
   .field b { color:var(--primary-text-color); font-family:monospace; }
-  .field input[type=time] { font:inherit; font-size:15px; padding:8px 10px;
+  .field input[type=time], .field input[type=number] { font:inherit; font-size:15px; padding:8px 10px;
     border:1px solid var(--divider-color); border-radius:9px;
     background:var(--secondary-background-color); color:var(--primary-text-color); }
   .field input[type=range] { width:100%; accent-color:var(--chihiros-accent); }

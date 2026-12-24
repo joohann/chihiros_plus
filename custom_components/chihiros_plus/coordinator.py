@@ -34,6 +34,7 @@ from .mode_state import (
     MODE_MANUAL,
     MODE_OFF,
     MODE_PROGRAM,
+    MODE_RAINBOW,
     persist_mode_options,
     restore_mode,
 )
@@ -46,6 +47,13 @@ from .notify_policy import (
     unreachable_message,
 )
 from .protocol import RGBW
+from .rainbow import (
+    RainbowParams,
+    params_from_options,
+    params_with_changes,
+    remaining_seconds,
+    render,
+)
 from .transport import Transport
 from .watchdog import ConnectionState, Watchdog, WatchdogConfig
 
@@ -144,6 +152,13 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._previous_program_key: str | None = None
         self._mode = MODE_PROGRAM
         self._manual = RGBW(0, 0, 0, 0)
+        # Manual rainbow overlay: its own params and the wall-clock start used
+        # to render the hue and to resume with the remaining duration after a
+        # restart. The program/schedule underneath is never touched.
+        self._rainbow: RainbowParams = params_from_options(entry.options)
+        self._rainbow_started = None
+        self._rainbow_tick_cancel = None
+        self._rainbow_expire_cancel = None
         self._revert_cancel = None
         self._apply_task = None
         self._apply_started: float = 0.0   # monotonic seconds
@@ -175,6 +190,29 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         if manual is not None:
             self._manual = RGBW(*manual)
+        # A running rainbow overlay is an independent manual mode: resume it
+        # with the remaining duration even when a treatment is active, since
+        # the treatment keeps running underneath. An already-expired run falls
+        # back to the program (and its treatment) instead of restarting.
+        if entry.options.get("mode") == MODE_RAINBOW:
+            started = dt_util.parse_datetime(
+                entry.options.get("rainbow_started") or ""
+            )
+            if started is not None and started.tzinfo is None:
+                started = started.replace(tzinfo=dt_util.UTC)
+            if (
+                started is not None
+                and remaining_seconds(
+                    started, self._rainbow.duration_minutes, dt_util.utcnow()
+                )
+                > 0
+            ):
+                self._mode = MODE_RAINBOW
+                self._rainbow_started = started
+                self._schedule_rainbow_timers()
+            else:
+                self._mode = MODE_PROGRAM
+                self.hass.async_create_task(self._drop_stale_rainbow())
         # Optional CO₂ coupling: a user-chosen switch driven ON before lights on
         # and OFF before lights off, following the active program's photoperiod.
         self._co2_switch: str | None = entry.options.get("co2_switch")
@@ -186,10 +224,20 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _persist_mode(self) -> None:
         """Persist the current mode (and manual colour) so a restart restores
         it instead of silently falling back to the program."""
+        started = (
+            self._rainbow_started.isoformat()
+            if self._mode == MODE_RAINBOW and self._rainbow_started is not None
+            else None
+        )
         opts = persist_mode_options(
-            self.entry.options, self._mode, self._manual.as_tuple()
+            self.entry.options, self._mode, self._manual.as_tuple(), started
         )
         self.hass.config_entries.async_update_entry(self.entry, options=opts)
+
+    async def _drop_stale_rainbow(self) -> None:
+        """Clear an expired persisted rainbow after startup."""
+        if self.entry.options.get("mode") == MODE_RAINBOW and self._mode != MODE_RAINBOW:
+            self._persist_mode()
 
     @property
     def program_key(self) -> str:
@@ -198,6 +246,159 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     @property
     def mode(self) -> str:
         return self._mode
+
+    @property
+    def rainbow_active(self) -> bool:
+        return self._mode == MODE_RAINBOW
+
+    @property
+    def rainbow_params(self) -> RainbowParams:
+        return self._rainbow
+
+    # -- manual rainbow overlay ----------------------------------------------
+
+    def _cancel_rainbow_timers(self) -> None:
+        if self._rainbow_tick_cancel is not None:
+            self._rainbow_tick_cancel()
+            self._rainbow_tick_cancel = None
+        if self._rainbow_expire_cancel is not None:
+            self._rainbow_expire_cancel()
+            self._rainbow_expire_cancel = None
+
+    def _cancel_rainbow(self) -> None:
+        """Drop rainbow timers/start time without touching the mode (callers
+        moving to another mode persist it themselves)."""
+        self._cancel_rainbow_timers()
+        self._rainbow_started = None
+
+    @callback
+    def _schedule_rainbow_timers(self) -> None:
+        self._cancel_rainbow_timers()
+        if self._mode != MODE_RAINBOW or self._rainbow_started is None:
+            return
+        self._rainbow_tick_cancel = async_call_later(
+            self.hass, max(1, self._rainbow.step_seconds), self._rainbow_tick
+        )
+        remaining = remaining_seconds(
+            self._rainbow_started, self._rainbow.duration_minutes, dt_util.utcnow()
+        )
+        self._rainbow_expire_cancel = async_call_later(
+            self.hass, max(1.0, remaining), self._rainbow_expire
+        )
+
+    @callback
+    def _rainbow_tick(self, _now) -> None:
+        self._rainbow_tick_cancel = None
+        if self._mode != MODE_RAINBOW:
+            return
+        self.hass.async_create_task(self._rainbow_tick_now())
+
+    @callback
+    def _rainbow_expire(self, _now) -> None:
+        self._rainbow_expire_cancel = None
+        if self._mode != MODE_RAINBOW:
+            return
+        self.hass.async_create_task(self.async_stop_rainbow())
+
+    async def _rainbow_tick_now(self) -> None:
+        if self._mode != MODE_RAINBOW or self._rainbow_started is None:
+            return
+        if remaining_seconds(
+            self._rainbow_started, self._rainbow.duration_minutes, dt_util.utcnow()
+        ) <= 0:
+            await self.async_stop_rainbow()
+            return
+        phase, desired = self._desired_state()
+        self._pending = (phase, desired)
+        self._schedule_apply()
+        self.async_set_updated_data(self._build_snapshot(phase, desired))
+        if self._mode == MODE_RAINBOW:
+            self._rainbow_tick_cancel = async_call_later(
+                self.hass, max(1, self._rainbow.step_seconds), self._rainbow_tick
+            )
+
+    def _apply_rainbow_params(self, changes: dict) -> bool:
+        updated = params_with_changes(self._rainbow, changes)
+        if updated == self._rainbow:
+            return False
+        self._rainbow = updated
+        self.hass.config_entries.async_update_entry(
+            self.entry, options={**self.entry.options, "rainbow": updated.as_dict()}
+        )
+        return True
+
+    async def async_set_rainbow_params(self, **changes) -> None:
+        """Change rainbow params; while active, apply them immediately."""
+        changed = self._apply_rainbow_params(changes)
+        if self._mode == MODE_RAINBOW:
+            if changed and remaining_seconds(
+                self._rainbow_started, self._rainbow.duration_minutes, dt_util.utcnow()
+            ) <= 0:
+                await self.async_stop_rainbow()
+                return
+            if changed:
+                self._schedule_rainbow_timers()
+        await self.async_request_refresh()
+
+    async def async_start_rainbow(self) -> None:
+        """Start the manual rainbow overlay without changing the program."""
+        self._maintenance = False
+        self._rainbow_started = dt_util.utcnow()
+        self._mode = MODE_RAINBOW
+        self._persist_mode()
+        self._schedule_rainbow_timers()
+        await self.async_request_refresh()
+
+    async def async_stop_rainbow(self) -> None:
+        """Stop the rainbow overlay and immediately resume the schedule."""
+        self._cancel_rainbow_timers()
+        self._rainbow_started = None
+        if self._mode != MODE_RAINBOW:
+            return
+        self._mode = MODE_PROGRAM
+        self._persist_mode()
+        await self.async_request_refresh()
+
+    async def async_toggle_rainbow(self) -> None:
+        if self._mode == MODE_RAINBOW:
+            await self.async_stop_rainbow()
+        else:
+            await self.async_start_rainbow()
+
+    async def async_set_rainbow(self, enabled: bool, **changes) -> None:
+        self._apply_rainbow_params(changes)
+        if enabled:
+            if self._mode == MODE_RAINBOW:
+                if remaining_seconds(
+                    self._rainbow_started,
+                    self._rainbow.duration_minutes,
+                    dt_util.utcnow(),
+                ) <= 0:
+                    await self.async_stop_rainbow()
+                    return
+                self._schedule_rainbow_timers()
+                await self.async_request_refresh()
+            else:
+                await self.async_start_rainbow()
+        elif self._mode == MODE_RAINBOW:
+            await self.async_stop_rainbow()
+        else:
+            await self.async_request_refresh()
+
+    async def async_toggle_output(self) -> None:
+        """Physical-button toggle: lit -> manual off, dark -> start rainbow."""
+        _, desired = self._desired_state()
+        if max(desired.as_tuple()) > 0:
+            # Manual off is its own overlay: the schedule keeps running and
+            # only the next button press (or another explicit action) changes it.
+            self._cancel_rainbow()
+            self._maintenance = False
+            self._manual = RGBW(0, 0, 0, 0)
+            self._mode = MODE_OFF
+            self._persist_mode()
+            await self.async_request_refresh()
+        else:
+            await self.async_start_rainbow()
 
     def _sun_times(self) -> dict[str, int] | None:
         """Today's real sunrise/sunset in local minutes, or None if unavailable."""
@@ -272,6 +473,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_set_program(self, key: str) -> None:
         if key not in PRESETS:
             raise ValueError(f"unknown program '{key}'")
+        self._cancel_rainbow()
         self._cancel_revert()
         self._treatment = None          # a manual program choice ends any treatment
         self._maintenance = False
@@ -292,6 +494,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         user across preset changes. Persisted to the config entry options so it
         survives restarts.
         """
+        self._cancel_rainbow()
         if start_minute is not None:
             self._overrides["start_minute"] = max(0, min(1439, int(start_minute)))
             # Setting an explicit start means fully manual (stop following sun).
@@ -348,6 +551,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     ) -> None:
         """Configure Moonlight-at-night: on/off, how it ends (all night / a set
         duration / a clock time / a switch), and the switch state that gates it."""
+        self._cancel_rainbow()
         self._moonlight = bool(enabled)
         if mode in ("all_night", "duration", "time", *SWITCH_MODES):
             self._moonlight_mode = mode
@@ -377,6 +581,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def async_set_follow_sun(self, enabled: bool) -> None:
         """Toggle following the real sunrise/sunset."""
+        self._cancel_rainbow()
         self._follow_sun = bool(enabled)
         self.hass.config_entries.async_update_entry(
             self.entry,
@@ -394,6 +599,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self, key: str, program: ProgramParameters
     ) -> None:
         """Apply a program built from user parameters (options/UI/services)."""
+        self._cancel_rainbow()
         self._cancel_revert()
         self._program_key = key
         self._program = program
@@ -412,6 +618,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         if key not in PRESETS:
             raise ValueError(f"unknown program '{key}'")
+        self._cancel_rainbow()
         revert_to = (
             self._treatment["revert_to"]
             if self._treatment
@@ -485,6 +692,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_set_maintenance(self, enable: bool) -> None:
         """Interrupt the program with full white for cleaning, or resume it."""
         if enable:
+            self._cancel_rainbow()
             self._cancel_revert()
             self._maintenance = True
             self._manual = RGBW(100, 100, 100, 100)  # full bright white
@@ -495,6 +703,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             await self.async_set_program(self._program_key)  # back to the program
 
     async def async_set_manual_rgbw(self, color: RGBW) -> None:
+        self._cancel_rainbow()
         self._cancel_revert()
         self._maintenance = False
         self._manual = color
@@ -503,6 +712,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await self.async_request_refresh()
 
     async def async_emergency_off(self) -> bool:
+        self._cancel_rainbow()
         self._cancel_revert()
         self._maintenance = False
         self._mode = MODE_OFF
@@ -541,6 +751,13 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     # -- the single apply path ----------------------------------------------
 
     def _desired_state(self) -> tuple[Phase, RGBW]:
+        if self._mode == MODE_RAINBOW:
+            elapsed = (
+                (dt_util.utcnow() - self._rainbow_started).total_seconds()
+                if self._rainbow_started is not None
+                else 0.0
+            )
+            return Phase.PEAK, render(elapsed, self._rainbow)
         if self._mode == MODE_PROGRAM:
             state: LightState = self._engine.get_state(dt_util.now())
             # Helper-gated moonlight ("switch" / "until_switch").
@@ -692,6 +909,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "sidebar": bool(self.entry.options.get("sidebar", True)),
             "version": self.hass.data.get(DOMAIN, {}).get("version", ""),
             "maintenance": self._maintenance,
+            "rainbow": self._rainbow_snapshot(),
             "treatment": self._treatment_snapshot(),
             "co2": self._co2_snapshot(),
             "notify": self._notify_snapshot(),
@@ -701,6 +919,27 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "connection": d.connection.value,
             "rssi": d.rssi,
             "seconds_since_success": d.seconds_since_success,
+        }
+
+    @callback
+    def _rainbow_snapshot(self) -> dict:
+        active = self._mode == MODE_RAINBOW
+        remaining = (
+            max(
+                0.0,
+                remaining_seconds(
+                    self._rainbow_started,
+                    self._rainbow.duration_minutes,
+                    dt_util.utcnow(),
+                ),
+            )
+            if active and self._rainbow_started is not None
+            else None
+        )
+        return {
+            "active": active,
+            "remaining_seconds": remaining,
+            **self._rainbow.as_dict(),
         }
 
     @callback

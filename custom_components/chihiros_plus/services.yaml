@@ -73,3 +73,27 @@ sync_time:
     entity:
       integration: chihiros_plus
       domain: light
+
+start_rainbow:
+  target:
+    entity:
+      integration: chihiros_plus
+      domain: light
+
+stop_rainbow:
+  target:
+    entity:
+      integration: chihiros_plus
+      domain: light
+
+toggle_rainbow:
+  target:
+    entity:
+      integration: chihiros_plus
+      domain: light
+
+toggle_output:
+  target:
+    entity:
+      integration: chihiros_plus
+      domain: light

@@ -46,6 +46,10 @@ not just a "Bluetooth remote for a lamp":
   confirmed unless the lamp acknowledged it** (desired vs confirmed).
 - 🧽 **Maintenance mode** — interrupt the program with full white light for
   cleaning, then resume.
+- 🌈 **Rainbow overlay** — a smooth hue cycle (period, step, brightness and
+  duration are adjustable) that temporarily overrides the light output without
+  touching the selected program or schedule. The physical button toggles the
+  lamp: lit → manual off, dark → start the rainbow.
 - ▶️ **Preview on lamp** — play a whole day on the lamp in ~30 s to see the
   program in action.
 - 🐟🐟 **Tanks / groups** — control multiple lamps over one aquarium together.
@@ -120,7 +124,7 @@ A **Aquarium** entry appears in the sidebar (dragon icon). It shows:
   "not confirmed");
 - the program picker (grouped *with moonlight* / *dark night*);
 - the schedule (follow-sun, start time, day length) in a collapsible section;
-- **Preview on lamp**, **Maintenance**, **Reconnect**, **Turn off**;
+- **Preview on lamp**, **Maintenance**, **Rainbow overlay**, **Reconnect**, **Turn off**;
 - tank grouping (give lamps the same tank name to control them together).
 
 ## Programs
@@ -144,6 +148,8 @@ cure.
 
 - `chihiros_plus.apply_preset` — switch to a built-in program
 - `chihiros_plus.set_rgbw` — set all four channels directly (manual mode)
+- `chihiros_plus.start_rainbow` / `stop_rainbow` / `toggle_rainbow` — control the rainbow overlay
+- `chihiros_plus.toggle_output` — physical-button logic: lit → manual off, dark → start rainbow
 - `chihiros_plus.start_algae_protection` — run algae protection for N days, then revert
 - `chihiros_plus.sync_time` — push HA local time to the lamp's clock
 - `chihiros_plus.emergency_off` — attempt immediate off and report if confirmed

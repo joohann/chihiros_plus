@@ -1,0 +1,196 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "bluetooth_confirm": {
+        "description": "De Chihiros-aquariumlamp {name} toevoegen?"
+      },
+      "user": {
+        "description": "Kies een gevonden Chihiros-aquariumlamp.",
+        "data": {
+          "address": "Apparaat"
+        }
+      }
+    },
+    "abort": {
+      "no_devices_found": "Geen nieuwe Chihiros-lampen in de buurt gevonden. Controleer of de lamp stroom heeft, dichtbij genoeg is en niet verbonden is met de My Chihiros-app.",
+      "already_configured": "Deze lamp is al ingesteld."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "connection": {
+        "name": "Verbinding",
+        "state": {
+          "connected": "Verbonden",
+          "degraded": "Onstabiel",
+          "reconnecting": "Verbindt opnieuw",
+          "offline": "Offline",
+          "error": "Fout",
+          "unknown": "Onbekend"
+        }
+      },
+      "program": {
+        "name": "Programma"
+      },
+      "phase": {
+        "name": "Lichtfase",
+        "state": {
+          "dawn": "Dageraad",
+          "sunrise": "Zonsopkomst",
+          "morning": "Ochtend",
+          "peak": "Vol licht",
+          "afternoon": "Middag",
+          "sunset": "Zonsondergang",
+          "dusk": "Schemering",
+          "moonlight": "Maanlicht",
+          "night": "Nacht"
+        }
+      },
+      "unreachable_for": {
+        "name": "Duur onbereikbaar"
+      }
+    },
+    "binary_sensor": {
+      "bluetooth_connected": {
+        "name": "Bluetooth verbonden"
+      },
+      "state_confirmed": {
+        "name": "Uitvoer bevestigd"
+      }
+    },
+    "select": {
+      "program": {
+        "name": "Programma",
+        "state": {
+          "natural_day": "Natuurlijke dag",
+          "plant_growth": "Plantengroei",
+          "low_tech": "Low tech",
+          "high_tech": "High tech",
+          "siesta": "Siësta",
+          "cloudy_day": "Bewolkte dag",
+          "plant_recovery": "Plantenherstel",
+          "moonlight": "Maanlicht",
+          "vacation": "Vakantie",
+          "algae_protection_early": "Algenbescherming (beginfase)",
+          "blackout": "Verduistering"
+        }
+      }
+    },
+    "number": {
+      "red": {
+        "name": "Rood"
+      },
+      "green": {
+        "name": "Groen"
+      },
+      "blue": {
+        "name": "Blauw"
+      },
+      "white": {
+        "name": "Wit"
+      }
+    },
+    "button": {
+      "sync_time": {
+        "name": "Tijd gelijkzetten"
+      },
+      "refresh": {
+        "name": "Vernieuwen"
+      },
+      "reconnect": {
+        "name": "Opnieuw verbinden"
+      },
+      "maintenance": {
+        "name": "Onderhoud (wit 100%)"
+      },
+      "emergency_off": {
+        "name": "Noodstop"
+      }
+    }
+  },
+  "services": {
+    "apply_preset": {
+      "name": "Programma kiezen",
+      "description": "Zet de lamp op een ingebouwd lichtprogramma.",
+      "fields": {
+        "preset": {
+          "name": "Programma",
+          "description": "Het programma dat gaat draaien."
+        }
+      }
+    },
+    "set_rgbw": {
+      "name": "RGBW instellen",
+      "description": "Stel alle vier de kanalen direct in (handmatig).",
+      "fields": {
+        "red": {
+          "name": "Rood",
+          "description": "Kanaal rood, 0 tot 100%."
+        },
+        "green": {
+          "name": "Groen",
+          "description": "Kanaal groen, 0 tot 100%."
+        },
+        "blue": {
+          "name": "Blauw",
+          "description": "Kanaal blauw, 0 tot 100%."
+        },
+        "white": {
+          "name": "Wit",
+          "description": "Kanaal wit, 0 tot 100%."
+        }
+      }
+    },
+    "start_algae_protection": {
+      "name": "Algenbescherming starten",
+      "description": "Draait tijdelijk het programma tegen algen en gaat daarna terug.",
+      "fields": {
+        "days": {
+          "name": "Dagen",
+          "description": "Hoe lang het duurt voordat het vorige programma terugkomt."
+        }
+      }
+    },
+    "start_blackout": {
+      "name": "Verduistering starten",
+      "description": "Zet het licht een aantal dagen helemaal uit tegen algen of blauwalg en gaat daarna terug naar het vorige programma. Een hulpmiddel, geen geneesmiddel: planten hebben er ook last van.",
+      "fields": {
+        "days": {
+          "name": "Dagen",
+          "description": "Hoe lang het licht uit blijft (standaard 3)."
+        }
+      }
+    },
+    "emergency_off": {
+      "name": "Noodstop",
+      "description": "Probeert de lamp direct uit te zetten en meldt of dat bevestigd is."
+    },
+    "sync_time": {
+      "name": "Tijd gelijkzetten",
+      "description": "Stuurt de tijd van Home Assistant naar de klok in de lamp."
+    },
+    "set_panel_enabled": {
+      "name": "Paneel in- of uitschakelen",
+      "description": "Bepaalt of het tandwiel op de integratiepagina het paneel opent. Zet dit uit als het paneel niet laadt: het tandwiel opent dan weer het optievenster.",
+      "fields": {
+        "enabled": {
+          "name": "Ingeschakeld",
+          "description": "Open het paneel via het tandwiel."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opties van Chihiros Plus",
+        "data": {
+          "sidebar": "Toon het paneel in de zijbalk",
+          "gear_panel": "Open het paneel via het tandwiel"
+        },
+        "description": "Waar het paneel te zien is. Staat de tandwieloptie aan, dan opent het tandwiel op deze pagina het paneel en staan alle instellingen daar. Uitzetten kan in het paneel onder Weergave, of met de actie chihiros_plus.set_panel_enabled."
+      }
+    }
+  }
+}

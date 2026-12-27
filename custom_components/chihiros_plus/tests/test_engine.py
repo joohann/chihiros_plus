@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from chihiros_plus.engine import LightEngine, Phase
+import pytest
+
+from chihiros_plus.engine import PRESETS, LightEngine, Phase
 from chihiros_plus.engine.programs import NATURAL_DAY, MOONLIGHT
 
 
@@ -84,3 +86,16 @@ def test_channels_scale_with_brightness():
     # channels are peak colour scaled by brightness/max, never exceeding peak
     assert 0 < mid.r < 70
     assert mid.brightness > 0
+
+
+@pytest.mark.parametrize("key", ["siesta", "algae_protection_early"])
+def test_midday_pause_never_jumps(key):
+    """Following the sun moves the day; the pause sits at a fixed time."""
+    for start in range(0, 1440, 15):
+        engine = LightEngine(PRESETS[key].with_overrides(start_minute=start, day_length_minutes=480))
+        day = [
+            engine.get_state(datetime(2026, 12, 21, m // 60, m % 60)).brightness
+            for m in range(1440)
+        ]
+        worst = max(abs(b - a) for a, b in zip(day, day[1:]))
+        assert worst <= 6, f"start {start}: jump of {worst}%"

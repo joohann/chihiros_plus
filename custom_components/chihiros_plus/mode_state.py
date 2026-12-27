@@ -29,15 +29,16 @@ def persist_mode_options(
 
 
 def restore_mode(
-    saved_mode: Any, saved_manual: Any, has_treatment: bool
+    saved_mode: Any, saved_manual: Any
 ) -> tuple[str, tuple[int, int, int, int] | None]:
     """Decide the startup mode from persisted options.
 
     Returns ``(mode, manual)``; ``manual`` is ``None`` when no valid saved
-    colour applies (the caller keeps its default). A running treatment always
-    implies program mode, so it wins over a saved manual/off mode.
+    colour applies (the caller keeps its default). Starting a timed treatment
+    saves program mode, so a saved manual/off mode is always the newer choice
+    and wins: a lamp switched off during a treatment stays off.
     """
-    if has_treatment or saved_mode not in (MODE_MANUAL, MODE_OFF):
+    if saved_mode not in (MODE_MANUAL, MODE_OFF):
         return MODE_PROGRAM, None
     manual = None
     if isinstance(saved_manual, (list, tuple)) and len(saved_manual) == 4:

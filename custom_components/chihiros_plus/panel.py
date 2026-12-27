@@ -1,6 +1,6 @@
 """Chihiros custom sidebar panel registration.
 
-Adds a single sidebar entry ("Aquarium") that renders the web component in
+Adds a single sidebar entry that renders the web component in
 frontend/chihiros-panel.js in the main content area — the same approach used
 by the Nida and NL-Alert panels. It does NOT add a second sidebar; it is one
 icon in Home Assistant's existing sidebar.
@@ -24,7 +24,6 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 PANEL_URL_PATH = "chihiros_plus"
-PANEL_TITLE = "Chihiros Plus"
 PANEL_ICON = "chihiros_plus:dragon"  # custom brand dragon (frontend/chihiros-icons.js)
 STATIC_URL = "/chihiros_plus_panel_files"
 FRONTEND_SCRIPT_URL = f"{STATIC_URL}/chihiros-panel.js"
@@ -37,7 +36,7 @@ _ICONS_KEY = f"{DOMAIN}_icons_registered"
 
 async def _asset_version(hass: HomeAssistant) -> str:
     integration = await async_get_integration(hass, DOMAIN)
-    return integration.version or "0"
+    return str(integration.version or "0")
 
 
 async def async_register_static(hass: HomeAssistant) -> None:
@@ -92,6 +91,8 @@ async def async_sync_panel(hass: HomeAssistant) -> None:
         return
     await async_register_static(hass)
     version = await _asset_version(hass)
+    # The product name has one home: manifest.json.
+    title = (await async_get_integration(hass, DOMAIN)).name
     state = (sidebar, gear, version)
     registered = PANEL_URL_PATH in hass.data.get("frontend_panels", {})
     if registered and hass.data.get(_PANEL_KEY) == state:
@@ -99,7 +100,7 @@ async def async_sync_panel(hass: HomeAssistant) -> None:
     frontend.async_register_built_in_panel(
         hass,
         component_name="custom",
-        sidebar_title=PANEL_TITLE if sidebar else None,
+        sidebar_title=title if sidebar else None,
         sidebar_icon=PANEL_ICON if sidebar else None,
         frontend_url_path=PANEL_URL_PATH,
         require_admin=False,

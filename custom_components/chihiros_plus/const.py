@@ -24,9 +24,9 @@ UART_TX_CHAR_UUID: Final = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  # lamp -> HA 
 # a model-specific prefix followed by a serial. The most robust discovery
 # signal is the Nordic UART service UUID (UART_SERVICE_UUID) being advertised;
 # the name prefix is a secondary hint used to guess the model.
-#   DYSL...   -> WRGB II Slim  (CONFIRMED on real hardware: "DYSL-TEST-0001")
+#   DYSL...   -> WRGB II Slim  (CONFIRMED on real hardware: name starts with DYSL)
 #   DYSIL...  -> WRGB II Slim  (reported variant, e.g. "DYSILNF5EOACC1EC37")
-#   DYWPRO... -> WRGB II Pro   (CONFIRMED on real hardware: "DYWPRO-TEST-0001")
+#   DYWPRO... -> WRGB II Pro   (CONFIRMED on real hardware: name starts with DYWPRO)
 # All Chihiros units seen so far share the "DY" family prefix; extend the map
 # as more models are verified.
 KNOWN_NAME_PREFIXES: Final[dict[str, str]] = {

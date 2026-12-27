@@ -1,5 +1,56 @@
 # Changelog
 
+## v0.9.1 — Audit: treatments, saving, rights and languages
+
+Needs Home Assistant **2026.3** or newer. (0.9.0 already did, but wrongly
+claimed 2024.12.)
+
+### Light and safety
+
+- **Maintenance or a preview during a treatment no longer cancels its end
+  date.** The lamp used to stay in Blackout or Algae Protection for good.
+- **A lamp switched off during a treatment stays off**, also after a restart
+  and when the treatment ends. It used to come back on. (This replaces the
+  0.8.4 rule that a running treatment wins from "off".)
+- **"Off" wins from a write that is still retrying.** The retry could switch
+  the lamp back on afterwards. Commands are now sent one at a time.
+- **Commands take effect at once.** A second change within ten seconds of
+  another one used to wait.
+- **The panel says so when the lamp did not confirm "off"**, instead of
+  "Turned off".
+- **CO₂ is closed** when another switch is chosen or the lamp is reloaded,
+  disabled or removed while CO₂ is on.
+- **Siesta and Algae Protection no longer jump** from off to full light when
+  the midday break runs into the sunset ramp (short winter days).
+- Maintenance and preview return to what was on before, "off" included, and a
+  preview no longer sticks when the browser is closed halfway.
+
+### Settings
+
+- **Every schedule change is saved.** From the second change on they were lost
+  after a restart.
+- **Failed saves are reported** instead of shown as saved, in first-time setup
+  too. A failed test message is no longer called "sent".
+- **First-time setup keeps "follow the sunset"**; it was switched off again
+  right away.
+- **The panel is there when no lamp can be reached at startup**, and explains
+  why it is empty. It also no longer jumps to the dashboard on a reload.
+- An unloaded lamp lets go of its Bluetooth connection.
+
+### Rights and privacy
+
+- **Settings are for administrators.** Any user, read-only ones included, could
+  change them and even point the CO₂ switch at a lock or cover. Controlling
+  the lamp now follows the user's rights on its light entity.
+- Diagnostics no longer contain Bluetooth addresses or the lamp's serial.
+
+### Texts
+
+- The whole panel, first-time setup, notifications and the integration's own
+  texts are now in English and Dutch.
+- The panel claimed the lamp keeps its own schedule as a fallback. It does not:
+  while it can't be reached it stays at its last brightness.
+
 ## v0.9.0 — Settings in one place, behind the gear
 
 ### Summary

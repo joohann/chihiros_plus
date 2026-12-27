@@ -14,30 +14,18 @@
 // waarheid; ditzelfde bestand staat in elke Majikan-integratie.
 import "./majikan-donate.js";
 
-// Programs grouped by purpose. The flat PROGRAMS list is derived for lookups.
+// Programs grouped by purpose. Keys only: names come from the language files.
 const PROGRAM_GROUPS = [
-  ["🌱 Daily", [
-    ["natural_day", "Natural Day"], ["plant_growth", "Plant Growth"],
-    ["low_tech", "Low Tech"], ["high_tech", "High Tech"],
-    ["siesta", "Siesta"], ["cloudy_day", "Cloudy Day"],
-    ["plant_recovery", "Plant Recovery"],
-  ]],
-  ["🌙 Night", [["moonlight", "Moonlight"]]],
-  ["🧳 Away", [["vacation", "Vacation"]]],
-  ["⬛ Treatments", [
-    ["algae_protection_early", "Algae Protection"], ["blackout", "Blackout"],
-  ]],
+  ["daily", ["natural_day", "plant_growth", "low_tech", "high_tech", "siesta", "cloudy_day", "plant_recovery"]],
+  ["night", ["moonlight"]],
+  ["away", ["vacation"]],
+  ["treatments", ["algae_protection_early", "blackout"]],
 ];
-const PROGRAMS = PROGRAM_GROUPS.flatMap(([, items]) => items);
 // Programs that can be run as a bounded treatment -> default number of days.
 const TREATMENTS = { blackout: 3, algae_protection_early: 7 };
 const CH = [["R", "#e23d55"], ["G", "#2fae54"], ["B", "#3f7fe0"], ["W", "#b79a3f"]];
 // Contact/support-form link shown in the donate popup (majikan-donate).
 const CONTACT_URL = "https://majikan.nl/contact-me";
-const CONN_LABEL = {
-  connected: "Connected", degraded: "Degraded", reconnecting: "Reconnecting",
-  offline: "Offline", error: "Error", unknown: "Unknown",
-};
 const CONN_COLOR = {
   connected: "var(--success-color,#0f9d7a)", degraded: "var(--warning-color,#d9971f)",
   reconnecting: "var(--warning-color,#d9971f)", offline: "var(--error-color,#d8434f)",
@@ -47,7 +35,7 @@ const CONN_COLOR = {
 // Panel strings live in translations/<lang>.json next to this file. English is
 // the source and the fallback; tools/i18n_check.py reports missing keys.
 const I18N_BASE = new URL("./translations/", import.meta.url);
-const I18N = { en: null, cur: null, lang: "en" };
+const I18N = { en: null, cur: null, lang: "en", app: "" };   // app: product name, from the manifest
 async function loadI18n(language) {
   const lang = String(language || "en").toLowerCase().split("-")[0];
   const get = async (l) => {
@@ -63,9 +51,11 @@ async function loadI18n(language) {
 }
 function t(key, vars) {
   let text = (I18N.cur && I18N.cur[key]) || (I18N.en && I18N.en[key]) || key;
-  if (vars) for (const [k, v] of Object.entries(vars)) text = text.split(`{${k}}`).join(String(v));
+  for (const [k, v] of Object.entries({ app: I18N.app, ...vars })) text = text.split(`{${k}}`).join(String(v));
   return text;
 }
+const programName = (key) => t(`program_${key}`);
+const hours = (n) => t("hours", { n: Number(n).toFixed(1) });
 
 // Settings dialog sections, in rail order. Icons are Material Design paths
 // (the same set Home Assistant uses), so no icon font is needed.
@@ -156,6 +146,7 @@ class ChihirosPanel extends HTMLElement {
     if (this._timer) clearInterval(this._timer);
     clearTimeout(this._retryTimer);
     if (this._escHandler) window.removeEventListener("keydown", this._escHandler);
+    if (this._playing) this._finishPlay();
   }
 
   async _ws(msg) {
@@ -178,6 +169,8 @@ class ChihirosPanel extends HTMLElement {
     try {
       const res = await this._ws({ type: "chihiros_plus/list_devices" });
       this._devices = res.devices || [];
+      this._waiting = res.waiting || 0;     // configured lamps that haven't started
+      if (res.app) I18N.app = res.app;
       // Group lamps by tank; lamps sharing a tank name are controlled together.
       this._tanks = {};
       for (const d of this._devices) {
@@ -195,13 +188,13 @@ class ChihirosPanel extends HTMLElement {
       if (leader) {
         this._curve = await this._ws({ type: "chihiros_plus/get_curve", entry_id: leader.entry_id });
       }
-      if (!this._notifyServices) {
+      if (this._isAdmin() && !this._notifyServices) {
         try {
           const r = await this._ws({ type: "chihiros_plus/list_notify_services" });
           this._notifyServices = r.services || [];
         } catch (e) { this._notifyServices = []; }
       }
-      if (!this._switches) {
+      if (this._isAdmin() && !this._switches) {
         try {
           const r = await this._ws({ type: "chihiros_plus/list_switches" });
           this._switches = r.switches || [];
@@ -222,26 +215,35 @@ class ChihirosPanel extends HTMLElement {
   _leader() { return this._members()[0] || null; }
   _dev() { return this._leader(); }              // alias used across render code
 
-  async _fanout(build) {
-    await Promise.allSettled(this._memberIds().map((id) => this._ws(build(id))));
+  // Settings and first-time setup are for administrators; the backend refuses
+  // them for anyone else, so don't offer them either.
+  _isAdmin() { return !!(this._hass && this._hass.user && this._hass.user.is_admin); }
+
+  // Send to every lamp, let all of them finish, then report the first failure.
+  // (allSettled alone never rejects: a failed save looked like a saved one.)
+  async _sendAll(ids, build) {
+    const results = await Promise.allSettled(ids.map((id) => this._ws(build(id))));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    return results.map((r) => r.value || {});
   }
+  _fanout(build) { return this._sendAll(this._memberIds(), build); }
 
   // -- actions --------------------------------------------------------------
   async _setProgram(program) {
     this._lastInteraction = Date.now();
-    const label = (PROGRAMS.find((p) => p[0] === program) || [null, program])[1];
     // Optimistic: highlight every lamp in the tank + "applying" immediately.
-    this._members().forEach((d) => { d.program_key = program; d.program_name = label; });
+    this._members().forEach((d) => { d.program_key = program; });
     this._collapsed.program = true;   // collapse back to show just the active one
     this._confirming = true;
     this._render();
-    this._toast(`Program → ${label}`);
+    this._toast(t("toast_program", { name: programName(program) }));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/set_program", entry_id: id, program }));
       await this._awaitConfirm();  // shows "Applying…" until the lamps acknowledge
     } catch (err) {
       this._confirming = false;
-      this._toast("Failed to change program", "error");
+      this._toast(t("toast_save_failed"), "error");
       await this._load();
     }
   }
@@ -249,22 +251,22 @@ class ChihirosPanel extends HTMLElement {
   // A Home-Assistant-style multi-select: one day program (radio) plus an
   // optional Moonlight add-on that runs through the night.
   _progDropdown(dev) {
-    const base = PROGRAM_GROUPS.filter(([label]) => !/night/i.test(label));
-    const selLabel = `${esc(dev.program_name)}${dev.moonlight ? " + Moonlight" : ""}`;
+    const base = PROGRAM_GROUPS.filter(([group]) => group !== "night");
+    const selLabel = esc(programName(dev.program_key)) + (dev.moonlight ? ` + ${esc(t("section_moonlight"))}` : "");
     const count = 1 + (dev.moonlight ? 1 : 0);
-    const rows = base.map(([label, items]) => `
-      <div class="mgroup">${esc(label.replace(/^[^A-Za-z]+/, ""))}</div>
-      ${items.map(([k, n]) => `
-        <button class="mrow" type="button" data-mprog="${k}" data-name="${esc(n.toLowerCase())}">
+    const rows = base.map(([group, keys]) => `
+      <div class="mgroup">${esc(t(`group_${group}`))}</div>
+      ${keys.map((k) => `
+        <button class="mrow" type="button" data-mprog="${k}" data-name="${esc(programName(k).toLowerCase())}">
           <span class="mcheck ${k === dev.program_key ? "on" : ""}"></span>
-          <span class="mrowname">${n}</span>
+          <span class="mrowname">${esc(programName(k))}</span>
         </button>`).join("")}`).join("");
     const moon = `
-      <div class="mgroup">Add-on</div>
-      <button class="mrow" type="button" data-moon data-name="moonlight night"
+      <div class="mgroup">${esc(t("group_addon"))}</div>
+      <button class="mrow" type="button" data-moon data-name="${esc(t("section_moonlight").toLowerCase())}"
         ${dev.moonlight_available ? "" : "disabled"}>
         <span class="mcheck box ${dev.moonlight ? "on" : ""}"></span>
-        <span class="mrowname">Moonlight <small class="muted">— at night</small></span>
+        <span class="mrowname">${esc(t("moon_enable"))}</span>
       </button>`;
     return `
       <div class="msel">
@@ -274,7 +276,7 @@ class ChihirosPanel extends HTMLElement {
           <span class="mselchev">${this._progOpen ? "▴" : "▾"}</span>
         </button>
         <div class="mselpop" id="prog-mselpop" ${this._progOpen ? "" : "hidden"}>
-          <input class="mselsearch" id="prog-search" placeholder="Search…">
+          <input class="mselsearch" id="prog-search" placeholder="${esc(t("search"))}">
           <div class="mselist">${rows}${moon}</div>
         </div>
       </div>`;
@@ -312,7 +314,7 @@ class ChihirosPanel extends HTMLElement {
       d.moonlight_switch = cfg.switch || null; d.moonlight_invert = cfg.invert;
     });
     this._render();
-    this._toast(cfg.enabled ? "Moonlight updated" : "Moonlight off");
+    this._toast(t(cfg.enabled ? "toast_moon_on" : "toast_moon_off"));
     try {
       await this._fanout((id) => ({
         type: "chihiros_plus/set_moonlight", entry_id: id,
@@ -320,19 +322,21 @@ class ChihirosPanel extends HTMLElement {
         off_minute: cfg.off_minute, switch: cfg.switch || null, invert: cfg.invert,
       }));
     } catch (err) {
-      this._toast("Could not change moonlight", "error");
+      this._toast(t("toast_save_failed"), "error");
+      await this._load();
     }
   }
 
   async _emergencyOff() {
     this._lastInteraction = Date.now();
     this._busy = true;
-    this._toast("Turning off…");
+    this._toast(t("toast_turning_off"));
     try {
-      await this._fanout((id) => ({ type: "chihiros_plus/emergency_off", entry_id: id }));
-      this._toast("Turned off", "ok");
+      const res = await this._fanout((id) => ({ type: "chihiros_plus/emergency_off", entry_id: id }));
+      const ok = res.every((r) => r.off_confirmed === true);
+      this._toast(t(ok ? "toast_off_ok" : "toast_off_unconfirmed"), ok ? "ok" : "error");
     } catch (err) {
-      this._toast("Turn off failed", "error");
+      this._toast(t("toast_off_unconfirmed"), "error");
     } finally {
       this._busy = false;
       await this._load();
@@ -342,12 +346,13 @@ class ChihirosPanel extends HTMLElement {
   async _reconnect() {
     this._lastInteraction = Date.now();
     this._busy = true;
-    this._toast("Reconnecting…");
+    this._toast(t("toast_reconnecting"));
     try {
-      await this._fanout((id) => ({ type: "chihiros_plus/reconnect", entry_id: id }));
-      this._toast("Reconnect requested", "ok");
+      const res = await this._fanout((id) => ({ type: "chihiros_plus/reconnect", entry_id: id }));
+      const ok = res.every((r) => r.reconnected !== false);
+      this._toast(t(ok ? "toast_reconnect_ok" : "toast_reconnect_failed"), ok ? "ok" : "error");
     } catch (err) {
-      this._toast("Reconnect failed", "error");
+      this._toast(t("toast_reconnect_failed"), "error");
     } finally {
       this._busy = false;
       await this._load();
@@ -357,12 +362,13 @@ class ChihirosPanel extends HTMLElement {
   async _identify(entryId) {
     this._lastInteraction = Date.now();
     this._busy = true;
-    this._toast("Blinking lamp…");
+    this._toast(t("toast_blinking"));
     try {
-      await this._ws({ type: "chihiros_plus/identify", entry_id: entryId });
-      this._toast("Did it blink? ✓", "ok");
+      const res = await this._ws({ type: "chihiros_plus/identify", entry_id: entryId });
+      const ok = !res || res.identified !== false;
+      this._toast(t(ok ? "toast_blinked" : "toast_blink_failed"), ok ? "ok" : "error");
     } catch (err) {
-      this._toast("Identify failed", "error");
+      this._toast(t("toast_blink_failed"), "error");
     } finally {
       this._busy = false;
       await this._load();
@@ -396,11 +402,11 @@ class ChihirosPanel extends HTMLElement {
     if (!bar) return;
     if (!this._narrow) { bar.innerHTML = ""; return; }
     bar.innerHTML =
-      `<button id="menu" class="menubtn" aria-label="Open Home Assistant menu">
+      `<button id="menu" class="menubtn" aria-label="${esc(t("open_menu"))}">
          <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
        </button>
        <svg class="tblogo" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M 8.19896966792,7.12526481776 l 0.227642583824,0.265203610155 l 1.56504276379,-0.0125203421103 l 0.560000756208,-0.800163682143 l -2.35268610382,0.547480414098 Z M 7.43636701211,8.88835662948 c -0.0830895430959,-0.0193496196251 -0.16845551203,-0.0341463875737 -0.252683268045,-0.0432520909266 c 0.747805887863,0.717074139047 1.64813230689,1.25203421103 2.63041005609,1.56618097671 c 0.229919009663,0.0705692009855 0.465529083921,0.135447337375 0.704553796936,0.186666918736 c -0.799025469223,-0.915123186974 -1.88943344574,-1.52065245995 -3.08228058498,-1.71073401744 M 5.78026721478,7.98233914586 l -0.744391249106,0.217398667552 l 0.743253036187,-0.217398667552 l 0.00113821291912,0 Z M 20.5428887758,10.5877085177 c -0.498537258575,-0.167317299111 -1.01414771094,-0.274309313508 -1.53658744081,-0.322114256111 c -0.910570335297,-0.0796749043385 -1.82455530935,-0.105853801478 -2.73854028341,-0.0808131172576 c 0.0432520909266,0.237886500096 0.0762602655812,0.474634787274 0.0990245239636,0.717074139047 c 0.283415016861,0.0204878325442 0.565691820804,0.0386992392501 0.846830411827,0.0682927751473 c 0.629431744274,0.0489431555222 1.25203421103,0.173008363707 1.85414884525,0.367642772876 c 0.610082124649,0.200325473765 1.16780645502,0.533821859068 1.63561196478,0.976586684606 l -0.120650569427,0.125203421103 c -0.903741057783,-0.860488966856 -2.17057203677,-1.1370747062 -3.39187449898,-1.22471710098 c -0.264065397236,-0.0182114067059 -0.528130794472,-0.0341463875737 -0.789919765871,-0.0386992392501 c -0.162764447434,-0.00910570335297 -0.319837830273,-0.0136585550295 -0.480325851869,-0.0136585550295 c -0.234471861339,-0.00796749043385 -0.468943722678,-0.00796749043385 -0.703415584017,-0.00796749043385 c -0.144553040728,-0.00455285167649 -0.286829655619,-0.00455285167649 -0.435935548024,-0.00455285167649 c -0.441626612619,0 -0.879838586481,0.00455285167649 -1.32260341202,0.00455285167649 l -0.316423191516,0 c -0.204878325442,0.00341463875736 -0.406342012126,0.00341463875736 -0.613496763407,0.00341463875736 l -0.00341463875737,0 c -0.316423191516,0 -0.630569957193,-0.00341463875736 -0.946993148709,-0.0295935358972 c -0.037561026331,-0.00455285167649 -0.0717074139047,-0.00455285167649 -0.111544866074,-0.0102439162721 c -0.200325473765,-0.0125203421103 -0.406342012126,-0.0386992392501 -0.607805698811,-0.0728456268238 c -0.20715475128,-0.0239024713016 -0.413171289641,-0.0603252847135 -0.616911402164,-0.110406653155 c -0.182114067059,-0.0386992392501 -0.364228134119,-0.0876423947724 -0.547480414098,-0.140000189052 c -1.21219675886,-0.356260643685 -2.30715758706,-1.02894447889 -3.17789047019,-1.95203515629 c -0.218536880471,0.00341463875736 -0.487155129384,0.0113821291912 -0.804716533819,0.0159349808677 c -0.589594292105,0.00910570335297 -0.86845645729,-0.101300949802 -1.03349733056,-0.327805320707 l 0.623740679679,-0.175284789545 l 0.530407220311,-0.151382318243 l -0.0694309880664,-0.0819513301768 l -0.720488777804,0.0830895430959 l -0.00341463875736,-0.00682927751473 l 0,0.00455285167649 l -0.49284619398,0.0569106459561 c -0.104715588559,-0.0318699617354 -0.201463686685,-0.0887806076915 -0.277723952266,-0.16845551203 c -0.241301138854,-0.33691102406 -0.343740301575,-0.756911591216 -0.282276803942,-1.16780645502 l 0.00910570335297,-0.196910835008 l 0.191219770412,-0.0273171100589 c 0.417724141318,-0.0694309880664 2.35268610382,-0.379024902068 2.8751258337,-0.442764825538 l 0.437073760943,-0.499675471494 l 1.37837584506,-0.211707602957 l 0.00682927751473,0 c 0.248130416369,-0.468943722678 0.550895052855,-0.90715569654 0.903741057783,-1.29983915364 c 0.789919765871,-0.684065964392 1.62650626142,-1.31122128283 2.50293020915,-1.87691310363 c 0.178699428302,-0.136585550295 -0.0489431555222,0.566830033723 -0.605529272973,0.991383452555 c -0.478049426031,0.340325662817 -0.937887445356,0.704553796936 -1.37837584506,1.09382261528 c -0.228780796743,0.248130416369 -0.412033076722,0.534960071987 -0.54406577534,0.845692198907 c 0.203740112523,-0.128618059861 0.420000567156,-0.237886500096 0.645366725142,-0.322114256111 c 0.31073212692,-0.11723593067 0.638537447627,-0.193496196251 0.969757407092,-0.225366157986 c 0.118374143589,-0.0102439162721 0.239024713016,-0.0113821291912 0.357398856604,-0.00341463875737 c 0.37561026331,-0.343740301575 0.789919765871,-0.640813873466 1.23496101725,-0.886667863996 c 0.970895620011,-0.379024902068 1.96569371132,-0.690895241907 2.97870320934,-0.929919954922 c 0.213984028795,-0.0694309880664 -0.232195435501,0.514472239443 -0.898049993187,0.731870906995 c -0.562277182046,0.159349808677 -1.11658687366,0.35056957909 -1.65837622316,0.572521098318 c -0.299349997729,0.157073382839 -0.57024467248,0.367642772876 -0.796749043385,0.62146425384 l 0.00682927751473,0 c 0.322114256111,0.0876423947724 0.63512280887,0.213984028795 0.929919954922,0.373333837472 c 1.99756367306,1.0892697636 2.90927222128,0.911708548217 2.91268686003,0.90715569654 l 0.556586117451,-0.136585550295 l -0.294797146053,0.49284619398 c -0.282276803942,0.49284619398 -0.752358739539,0.847968624746 -1.30325379239,0.977724897526 c 0.361951708281,0.709106648613 0.624878892598,1.46488002691 0.781952275437,2.24569408943 c 0.958375277901,0.0193496196251 1.91447412996,0.0944716722871 2.86602013035,0.226504370905 c 0.539512923664,0.0785366914194 1.07105835689,0.218536880471 1.57983953174,0.418862354237 c 0.508781174847,0.213984028795 0.970895620011,0.522439729877 1.36471729003,0.910570335297 l -0.10357737564,0.113821291912 c -0.393821670016,-0.353984217847 -0.851383263503,-0.627155318436 -1.3453676704,-0.806992959657 M 2.86302750308,12.4987680089 l 0.00227642583824,0 c -0.258374332641,1.06081444062 -0.198049047927,2.17512488844 0.170731937868,3.20293115441 c 0.0648781363899,0.195772622089 0.160488021596,0.379024902068 0.283415016861,0.545203988259 l 0.0113821291912,0.0159349808677 l 0,0.00682927751473 c 0.00910570335297,0.0102439162721 0.0159349808677,0.0193496196251 0.0250406842207,0.0295935358972 c 0.218536880471,0.328943533626 0.507642961928,0.605529272973 0.844553985988,0.808131172576 c 1.1666682421,0.878700373562 2.69414997956,1.66975835235 4.19089996821,1.36471729003 c 0.0421138780075,-0.00796749043385 0.0830895430959,-0.0216260454633 0.125203421103,-0.0318699617354 c 0.42796805759,-0.128618059861 0.833171856797,-0.323252469031 1.20309105551,-0.578212162914 c -2.59740188144,-2.2081330631 -4.45041251377,-3.14146765678 -5.50325946395,-2.76927203222 c -0.297073571891,0.110406653155 -0.538374710745,0.331219959464 -0.676098473958,0.616911402164 c -0.0227642583824,-0.046666729684 -0.0455285167649,-0.0956098852062 -0.0671545622282,-0.146829466567 c -0.0956098852062,-0.265203610155 -0.0580488588752,-0.562277182046 0.10357737564,-0.794472617547 c 0.361951708281,-0.516748665281 1.3453676704,-0.809269385496 2.44943420195,-0.332358172384 c 1.36813192878,0.67382204812 2.6429303982,1.53203458914 3.78683438192,2.54845872591 c 0.162764447434,0.138861976133 0.325528894869,0.27203288767 0.486016916465,0.40178916045 c 0.109268440236,-0.106992014397 0.212845815876,-0.21967509339 0.309593914001,-0.339187449898 c -0.167317299111,-0.133170911537 -0.332358172384,-0.270894674751 -0.498537258575,-0.413171289641 c -1.18032679713,-1.04601767267 -2.49268629288,-1.92585625915 -3.90407031259,-2.6190279269 c -1.33967660581,-0.577073949995 -2.52341804169,-0.191219770412 -3.0003292548,0.489431555222 c -0.0694309880664,-0.792196191709 0,-1.59008344801 0.202601899604,-2.35837716842 c 1.7858560701,-0.90715569654 4.1430950256,0.615773189245 5.57610509078,1.58894523509 c 0.73870018451,0.500813684414 1.44553040728,1.04601767267 2.14211671379,1.59918915137 c 0.0876423947724,0.0682927751473 0.16845551203,0.134309124456 0.249268629288,0.195772622089 c 0.135447337375,-0.423415205913 0.219675093391,-0.861627179775 0.251545055126,-1.30553021823 l 0,-0.0318699617354 c 0.0307317488163,-0.443903038457 0.00682927751473,-0.888944289834 -0.0694309880664,-1.3271562637 c -0.0546342201178,-0.316423191516 -0.141138401971,-0.626017105517 -0.258374332641,-0.925367103246 l -0.00910570335297,-0.0182114067059 c -0.0250406842207,-0.0648781363899 -0.0489431555222,-0.126341634023 -0.0773984785003,-0.191219770412 c -0.0136585550295,-0.0273171100589 -0.0273171100589,-0.055772433037 -0.0386992392501,-0.0865041818533 c -0.0113821291912,-0.0295935358972 -0.0318699617354,-0.0603252847135 -0.0489431555222,-0.0956098852062 c 0.182114067059,0.0250406842207 0.368780985795,0.0443903038458 0.55772433037,0.0591870717943 c 0.374472050391,0.0216260454633 0.838862921393,0.0250406842207 1.19170892632,0.0193496196251 l 0.550895052855,0 c 0.493984406899,-0.0227642583824 1.00276558175,-0.0227642583824 1.45805074939,-0.0136585550295 c 0.0523577942796,1.24065208184 -0.105853801478,2.48130416369 -0.46666729684,3.66959845125 c -0.344878514494,1.1905707134 -0.999350942989,2.26504370905 -1.8928480845,3.11415054672 c -0.11723593067,0.106992014397 -0.242439351773,0.211707602957 -0.372195624553,0.31073212692 c -0.429106270509,0.331219959464 -0.898049993187,0.602114634215 -1.3988636776,0.805854746738 c -0.490569768141,0.200325473765 -0.999350942989,0.353984217847 -1.51723782119,0.462114445163 c -2.02943363479,0.437073760943 -4.14764787728,0.0887806076915 -5.93578037322,-0.975448471687 l -0.046666729684,-0.0307317488163 c -1.84618135482,-1.17577394545 -2.40732032394,-3.63772848951 -1.25431063687,-5.50895052855 c 0.231057222582,-0.365366347038 0.521301516958,-0.689757028988 0.857074328099,-0.957237064981 M 7.52173298104,20.6108114835 c 0.659025280171,-0.00113821291912 1.31805056034,-0.075122052662 1.96000264673,-0.22081330631 c 0.493984406899,-0.111544866074 0.980001323364,-0.262927184317 1.45122147188,-0.45414695473 c 0.594147143782,-0.240162925935 1.15073326123,-0.57024467248 1.65040873273,-0.977724897526 c 0.126341634023,-0.10357737564 0.249268629288,-0.212845815876 0.3630899212,-0.322114256111 c 0.890082502753,-0.8809767994 1.54569314417,-1.97707584051 1.90309200077,-3.18358153478 c 0.377886689148,-1.238375656 0.547480414098,-2.53252374505 0.500813684414,-3.82667183409 c 0.46666729684,0.0159349808677 0.833171856797,0.037561026331 0.997074517151,0.0500813684414 l 0.0944716722871,0 l 0,0.00910570335297 c 0.112683078993,1.42959542642 -0.0227642583824,2.86602013035 -0.397236308773,4.24781061416 l 0.00341463875737,0 s -0.0295935358972,0.112683078993 -0.0978863110445,0.306179275244 c -0.0717074139047,0.218536880471 -0.149105892405,0.432520909266 -0.234471861339,0.63512280887 c -0.163902660354,0.384715966663 -0.361951708281,0.753496952459 -0.590732505024,1.10292831863 c 2.56211728094,0.95951349082 4.53464026978,0.140000189052 6.27269139728,-0.591870717943 c 0.306179275244,-0.126341634023 0.598699995458,-0.249268629288 0.878700373562,-0.356260643685 c 0.0887806076915,-0.0341463875737 0.190081557493,-0.0125203421103 0.254959693883,0.0569106459561 c 0.0660163493091,0.0682927751473 0.0865041818533,0.169593724949 0.0523577942796,0.258374332641 c -0.0705692009855,0.170731937868 -0.150244105324,0.338049236979 -0.240162925935,0.500813684414 c -2.55756442927,2.77837773558 -5.61708075587,2.50975948666 -8.19171837892,1.38975797425 c -0.109268440236,0.11723593067 -0.223089732148,0.235610074258 -0.343740301575,0.351707792009 c 1.19853820384,0.575935737076 2.50293020915,0.888944289834 3.83122468576,0.92081425157 c 1.23040816557,0.00796749043385 2.43691385984,-0.344878514494 3.47382582916,-1.01642413678 c -0.573659311237,0.575935737076 -1.25886348855,1.02325341429 -2.01236044101,1.31691234742 c -0.651057789738,0.248130416369 -1.34195303164,0.372195624553 -2.03740112523,0.367642772876 c -1.36244086419,-0.0432520909266 -2.69528819248,-0.398374521693 -3.89951746091,-1.03918839516 c -0.901464631944,0.685204177311 -1.94748230462,1.14959504831 -3.05610168784,1.36016443835 l 0,-0.00341463875737 c -2.60878401063,0.525854368634 -5.30407220311,-0.29821178481 -7.18553815842,-2.19902735974 c 0.046666729684,0.0318699617354 0.093333459368,0.0637399234708 0.141138401971,0.093333459368 c 1.3453676704,0.811545811334 2.88650796289,1.23723744309 4.45496536544,1.22699352681"/></svg>
-       <span class="tbtitle">Chihiros Plus</span>`;
+       <span class="tbtitle">${esc(I18N.app)}</span>`;
     const m = this.shadowRoot.getElementById("menu");
     if (m) m.addEventListener("click", () =>
       this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })));
@@ -421,11 +427,11 @@ class ChihirosPanel extends HTMLElement {
     this._syncTopbar();
     const detail = this._errText(err);
     this.shadowRoot.getElementById("root").innerHTML =
-      `<div class="pagehead"><div class="eyebrow">Aquarium light</div><h1>Chihiros Plus</h1></div>
+      `<div class="pagehead"><h1>${esc(I18N.app)}</h1></div>
        <section class="card">
-         <div class="confirm pending"><span class="spin"></span>Connecting to Chihiros Plus…</div>
-         <p class="muted" style="margin:10px 0 0;font-size:12.5px">The integration may still be starting up. Retrying…</p>
-         ${detail ? `<p class="mono" style="font-size:11px;color:var(--ink-3);margin-top:8px">${detail}</p>` : ""}
+         <div class="confirm pending"><span class="spin"></span>${esc(t("connecting"))}</div>
+         <p class="muted" style="margin:10px 0 0;font-size:12.5px">${esc(t("connecting_help"))}</p>
+         ${detail ? `<p class="mono" style="font-size:11px;color:var(--secondary-text-color);margin-top:8px">${esc(detail)}</p>` : ""}
        </section>`;
     clearTimeout(this._retryTimer);
     this._retryTimer = setTimeout(() => this._load(), 3000);
@@ -435,10 +441,8 @@ class ChihirosPanel extends HTMLElement {
     this._syncTopbar();
     const root = this.shadowRoot.getElementById("root");
     if (!this._devices.length) {
-      root.innerHTML = `<div class="pagehead"><div class="eyebrow">Aquarium light</div>
-        <h1>Chihiros</h1></div>
-        <div class="card"><p class="muted">No Chihiros lamps configured yet. Add one via
-        Settings → Devices &amp; Services.</p></div>`;
+      root.innerHTML = `<div class="pagehead"><h1>${esc(I18N.app)}</h1></div>
+        <div class="card"><p class="muted">${esc(t(this._waiting ? "lamps_waiting" : "no_lamps"))}</p></div>`;
       return;
     }
     const dev = this._dev();
@@ -455,11 +459,11 @@ class ChihirosPanel extends HTMLElement {
       <div class="head">
         <div>
           <h1>${esc(this._selected)}</h1>
-          <div class="subline"><span class="led" style="background:${CONN_COLOR[dev.connection]}"></span>${CONN_LABEL[dev.connection] || dev.connection}${this._members().length > 1 ? ` · ${this._members().length} lamps` : ""}${dev.rssi != null ? ` · <span class="mono">${dev.rssi} dBm</span>` : ""}</div>
+          <div class="subline"><span class="led" style="background:${CONN_COLOR[dev.connection]}"></span>${esc(t(`conn_${dev.connection}`))}${this._members().length > 1 ? ` · ${esc(t("lamps_many", { n: this._members().length }))}` : ""}${dev.rssi != null ? ` · <span class="mono">${dev.rssi} dBm</span>` : ""}</div>
         </div>
         <div class="headr">
           ${Object.keys(this._tanks).length > 1 ? this._switcher() : ""}
-          <button class="gear" id="open-settings" aria-label="${esc(t("settings_open"))}" title="${esc(t("settings_open"))}">${icon(GEAR_PATH, 22)}</button>
+          ${this._isAdmin() ? `<button class="gear" id="open-settings" aria-label="${esc(t("settings_open"))}" title="${esc(t("settings_open"))}">${icon(GEAR_PATH, 22)}</button>` : ""}
         </div>
       </div>
 
@@ -468,10 +472,10 @@ class ChihirosPanel extends HTMLElement {
         <div class="trow">
           <span class="tmark">🩹</span>
           <div class="tinfo">
-            <b>${esc(dev.treatment.name)} treatment active</b>
-            <span class="muted">Day ${dev.treatment.day} of ${dev.treatment.total_days} · then reverts to ${esc(dev.treatment.revert_to)}</span>
+            <b>${esc(t("treat_active", { name: programName(dev.treatment.program) }))}</b>
+            <span class="muted">${esc(t("treat_progress", { day: dev.treatment.day, total: dev.treatment.total_days, name: programName(dev.treatment.revert_key) }))}</span>
           </div>
-          <button class="btn small" id="stoptreat">Stop</button>
+          <button class="btn small" id="stoptreat">${esc(t("stop"))}</button>
         </div>
         <div class="tbar"><span style="width:${Math.round((dev.treatment.progress || 0) * 100)}%"></span></div>
       </section>` : ""}
@@ -479,56 +483,56 @@ class ChihirosPanel extends HTMLElement {
       <section class="card hero">
         <div class="herotop">
           <span class="now">
-            <span class="badge">● LIVE</span>
-            <span class="phase">${esc(dev.program_name)} <small>· ${esc(dev.phase)}</small></span>
+            <span class="badge">● ${esc(t("live"))}</span>
+            <span class="phase" id="pv-title">${esc(this._nowTitle(dev))}</span>
           </span>
-          <button class="preview" id="preview">▶ Preview</button>
+          <button class="preview" id="preview">▶ ${esc(t("preview"))}</button>
         </div>
         <div class="curvewrap">
           <canvas id="curve" width="1160" height="240"></canvas>
           <div id="hovertip" class="hovertip" hidden></div>
         </div>
-        <div class="bright"><span class="big" id="pv-b">${dev.brightness}</span><span class="u">% brightness</span></div>
+        <div class="bright"><span class="big" id="pv-b">${dev.brightness}</span><span class="u">${esc(t("brightness_unit"))}</span></div>
         <div class="chrow">
           ${CH.map(([lbl, col], i) => `<div class="ch"><div class="n" id="pv-ch-${i}" style="color:${col}">${dev.desired[i]}</div><div class="c">${lbl}</div></div>`).join("")}
         </div>
         ${dev.is_confirmed
-          ? `<div class="confirm ok">✓ confirmed by lamp</div>`
+          ? `<div class="confirm ok">✓ ${esc(t("confirmed"))}</div>`
           : this._confirming
-            ? `<div class="confirm pending"><span class="spin"></span>Applying to lamp…</div>`
-            : `<div class="confirm unk">? not confirmed — desired only</div>`}
+            ? `<div class="confirm pending"><span class="spin"></span>${esc(t("applying"))}</div>`
+            : `<div class="confirm unk">? ${esc(t("unconfirmed"))}</div>`}
       </section>
 
       <section class="card ctlcard progcard">
         <div class="ctl static">
-          <span class="ctxt" style="width:100%"><small>Program</small>${this._progDropdown(dev)}</span>
+          <span class="ctxt" style="width:100%"><small>${esc(t("program"))}</small>${this._progDropdown(dev)}</span>
         </div>
         ${TREATMENTS[dev.program_key] && !dev.treatment ? `
           <div class="treatstart">
-            <span class="muted">Run as timed treatment:</span>
+            <span class="muted">${esc(t("treat_run"))}</span>
             <input type="number" id="treatdays" min="1" max="14" value="${TREATMENTS[dev.program_key]}">
-            <span class="muted">days</span>
-            <button class="btn small" id="starttreat">Start</button>
+            <span class="muted">${esc(t("days"))}</span>
+            <button class="btn small" id="starttreat">${esc(t("start"))}</button>
           </div>` : ""}
       </section>
 
       <section class="card ctlcard">
         <div class="ctl maint" id="maint">
-          <span class="ctxt"><small>Maintenance</small><b>${dev.maintenance ? "On · white 100%" : "Off"}</b></span>
-          <span class="go">${dev.maintenance ? "Stop" : "Start"}</span>
+          <span class="ctxt"><small>${esc(t("maintenance"))}</small><b>${esc(t(dev.maintenance ? "maintenance_on" : "state_off"))}</b></span>
+          <span class="go">${esc(t(dev.maintenance ? "stop" : "start"))}</span>
         </div>
       </section>
 
       <section class="card devices">
         ${this._members().map((d) => this._lampRow(d)).join("")}
         <div class="util">
-          <button id="reconnect">⟳ Reconnect</button>
-          <button class="off" id="off">⏻ Turn off</button>
+          <button id="reconnect">⟳ ${esc(t("conn_reconnect"))}</button>
+          <button class="off" id="off">⏻ ${esc(t("turn_off"))}</button>
         </div>
       </section>
 
-      <majikan-donate accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc(dev.version || "")}"></majikan-donate>
-      <div class="foot mono">Local Bluetooth · no cloud · schedule stored on lamp</div>`;
+      <majikan-donate lang="${esc(I18N.lang)}" accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc(dev.version || "")}"></majikan-donate>
+      <div class="foot mono">${esc(t("footer"))}</div>`;
 
     const mselbtn = this.shadowRoot.getElementById("prog-mselbtn");
     const mselpop = this.shadowRoot.getElementById("prog-mselpop");
@@ -636,7 +640,7 @@ class ChihirosPanel extends HTMLElement {
     const moonHours = sr.getElementById("moon-hours");
     const moonHoursVal = sr.getElementById("moon-hours-val");
     if (moonHours) {
-      moonHours.addEventListener("input", () => { if (moonHoursVal) moonHoursVal.textContent = `${(+moonHours.value).toFixed(1)} h`; });
+      moonHours.addEventListener("input", () => { if (moonHoursVal) moonHoursVal.textContent = hours(moonHours.value); });
       moonHours.addEventListener("change", () => this._applyMoonlight({ hours: +moonHours.value }));
     }
     const moonTime = sr.getElementById("moon-time");
@@ -656,7 +660,7 @@ class ChihirosPanel extends HTMLElement {
     const len = sr.getElementById("sched-len");
     const lenVal = sr.getElementById("sched-len-val");
     if (len) {
-      len.addEventListener("input", () => { if (lenVal) lenVal.textContent = `${(+len.value).toFixed(1)} h`; });
+      len.addEventListener("input", () => { if (lenVal) lenVal.textContent = hours(len.value); });
       len.addEventListener("change", () =>
         this._setSchedule({ day_length_minutes: Math.round(+len.value * 60) }));
     }
@@ -674,6 +678,8 @@ class ChihirosPanel extends HTMLElement {
     const rc2 = sr.getElementById("settings-reconnect");
     if (rc2) rc2.addEventListener("click", () => this._reconnect());
   }
+
+  _nowTitle(dev) { return `${programName(dev.program_key)} · ${t(`phase_${dev.phase}`)}`; }
 
   // Scrub the timeline: hovering (or dragging on touch) shows the time and the
   // channel values at the pointer; leaving restores the live "now" readout.
@@ -706,7 +712,7 @@ class ChihirosPanel extends HTMLElement {
         const el = this.shadowRoot.getElementById(`pv-ch-${i}`);
         if (el) el.textContent = dev.desired[i];
       }
-      if (titleEl) titleEl.innerHTML = `${esc(dev.program_name)} <small>· ${esc(dev.phase)}</small>`;
+      if (titleEl) titleEl.textContent = this._nowTitle(dev);
     };
     cv.addEventListener("mousemove", at);
     cv.addEventListener("mouseleave", leave);
@@ -717,19 +723,19 @@ class ChihirosPanel extends HTMLElement {
 
   async _startTreatment(program, days) {
     this._lastInteraction = Date.now();
-    this._toast(`Starting treatment (${days} days)…`);
+    this._toast(t("toast_treat_start", { n: days }));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/start_treatment", entry_id: id, program, days }));
-    } catch (err) { this._toast("Could not start treatment", "error"); }
+    } catch (err) { this._toast(t("toast_save_failed"), "error"); }
     await this._load();
   }
 
   async _stopTreatment() {
     this._lastInteraction = Date.now();
-    this._toast("Stopping treatment…");
+    this._toast(t("toast_treat_stop"));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/stop_treatment", entry_id: id }));
-    } catch (err) { this._toast("Could not stop", "error"); }
+    } catch (err) { this._toast(t("toast_save_failed"), "error"); }
     await this._load();
   }
 
@@ -738,38 +744,38 @@ class ChihirosPanel extends HTMLElement {
     this._members().forEach((d) => { d.maintenance = enable; });   // optimistic
     this._confirming = true;
     this._render();
-    this._toast(enable ? "Maintenance — white 100%" : "Resuming program…");
+    this._toast(t(enable ? "maintenance_on" : "toast_resuming"));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/set_maintenance", entry_id: id, enable }));
       await this._awaitConfirm();
     } catch (err) {
       this._confirming = false;
-      this._toast("Could not switch", "error");
+      this._toast(t("toast_save_failed"), "error");
       await this._load();
     }
   }
 
   async _setFollowSun(enabled) {
     this._lastInteraction = Date.now();
-    this._toast(enabled ? "Following the sun 🌇" : "Manual schedule");
+    this._toast(t(enabled ? "sched_follow_sun" : "sched_manual"));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/set_follow_sun", entry_id: id, enabled }));
       await this._awaitConfirm();
     } catch (err) {
-      this._toast("Could not change", "error");
+      this._toast(t("toast_save_failed"), "error");
       await this._load();
     }
   }
 
   async _setSchedule(params) {
     this._lastInteraction = Date.now();
-    this._toast("Updating schedule…");
+    this._toast(t("toast_saving"));
     try {
       await this._fanout((id) => ({ type: "chihiros_plus/set_schedule", entry_id: id, ...params }));
-      this._toast("Schedule updated ✓", "ok");
+      this._toast(t("toast_schedule_saved"), "ok");
       await this._awaitConfirm();
     } catch (err) {
-      this._toast("Could not update schedule", "error");
+      this._toast(t("toast_save_failed"), "error");
       await this._load();
     }
   }
@@ -791,7 +797,7 @@ class ChihirosPanel extends HTMLElement {
       const el = this.shadowRoot.getElementById(`pv-ch-${i}`);
       if (el) el.textContent = val(i);
     }
-    if (title) title.textContent = `Preview · ${minToTime(Math.round(minute))}`;
+    if (title) title.textContent = `${t("preview")} · ${minToTime(Math.round(minute))}`;
   }
 
   _rgbwAt(minute) {
@@ -814,27 +820,25 @@ class ChihirosPanel extends HTMLElement {
   _playOnLamp() {
     if (!this._curve) return;
     if (this._playRAF) { this._stopPlay(); return; }
-    const dev = this._dev();
-    this._playProgram = dev ? dev.program_key : "natural_day";
     this._playing = true;
     this._busy = true;                 // pause auto-refresh while playing
     const btn = this.shadowRoot.getElementById("preview");
     const title = this.shadowRoot.getElementById("pv-title");
-    if (btn) btn.textContent = "■ Stop";
-    this._toast("Playing on lamp…");
+    if (btn) btn.textContent = `■ ${t("stop")}`;
+    this._toast(t("toast_playing"));
     const DURATION = 30000;            // slow enough that the lamp keeps up over BLE
     const startT = performance.now();
-    let lastSend = 0;
-    const step = (t) => {
+    let lastSend = -Infinity;          // the first step goes out at once
+    const step = (now) => {
       if (!this._playing) return;
-      const frac = Math.min(1, (t - startT) / DURATION);
+      const frac = Math.max(0, Math.min(1, (now - startT) / DURATION));
       const minute = frac * 1440;
       this._drawCurve(minute);
       this._updateReadout(minute, title);
-      if (t - lastSend >= 1000) {       // throttle BLE writes to ~1/s
-        lastSend = t;
+      if (now - lastSend >= 1000) {       // throttle BLE writes to ~1/s
+        lastSend = now;
         const [r, g, b, w] = this._rgbwAt(minute);
-        this._fanout((id) => ({ type: "chihiros_plus/set_rgbw", entry_id: id, r, g, b, w })).catch(() => {});
+        this._fanout((id) => ({ type: "chihiros_plus/preview", entry_id: id, r, g, b, w })).catch(() => {});
       }
       if (frac < 1) this._playRAF = requestAnimationFrame(step);
       else this._finishPlay();
@@ -847,11 +851,11 @@ class ChihirosPanel extends HTMLElement {
     if (this._playRAF) cancelAnimationFrame(this._playRAF);
     this._playRAF = null;
     const btn = this.shadowRoot.getElementById("preview");
-    if (btn) btn.textContent = "▶ Preview on lamp";
-    this._toast("Resuming program…");
+    if (btn) btn.textContent = `▶ ${t("preview")}`;
+    this._toast(t("toast_resuming"));
     try {
-      await this._fanout((id) => ({ type: "chihiros_plus/set_program", entry_id: id, program: this._playProgram }));
-    } catch (err) { /* ignore */ }
+      await this._fanout((id) => ({ type: "chihiros_plus/preview_stop", entry_id: id }));
+    } catch (err) { /* the lamp resumes by itself when the steps stop */ }
     this._busy = false;
     await this._load();
   }
@@ -861,14 +865,14 @@ class ChihirosPanel extends HTMLElement {
   }
 
   // -- first-time setup wizard ----------------------------------------------
-  _pendingLamps() { return this._devices.filter((d) => d.onboarded === false); }
+  _pendingLamps() { return this._isAdmin() ? this._devices.filter((d) => d.onboarded === false) : []; }
   _wizDev() { return this._devices.find((d) => d.entry_id === this._wiz.entry_id) || null; }
 
   // Load the per-lamp defaults into the wizard state for the chosen lamp.
   _wizInitLamp(dev) {
     const w = this._wiz;
     dev = dev || {};
-    w.tank = dev.name || "Aquarium";
+    w.tank = dev.name || t("section_aquarium");
     w.program = dev.program_key || "plant_growth";
     w.follow_sun = dev.follow_sun !== false;
     w.start = minToTime(Number.isFinite(dev.start_minute) ? dev.start_minute : 480);
@@ -894,7 +898,7 @@ class ChihirosPanel extends HTMLElement {
         `<i class="${i < active ? "done" : i === active ? "on" : ""}"></i>`).join("")}</div>`;
     const nav = (back, next, nextLabel) => `
       <div class="wnav">
-        ${back ? `<button class="wback" data-go="${back}">← Back</button>` : ""}
+        ${back ? `<button class="wback" data-go="${back}">← ${esc(t("back"))}</button>` : ""}
         <span class="wsp"></span>
         <button class="wbtn" data-go="${next}"${next === "__apply" ? ' id="wiz-apply"' : ""}>${nextLabel}</button>
       </div>`;
@@ -902,143 +906,135 @@ class ChihirosPanel extends HTMLElement {
     let body;
     if (w.step === "pick") {
       body = `
-        <div class="weyebrow">Setup · ${pending.length} lamps</div>
-        <h2 class="wh">Which lamp first?</h2>
-        <p class="wlead">You added several lamps. Pick one to set up — tap 💡 to blink
-          a lamp if you're not sure which is which.</p>
+        <div class="weyebrow">${esc(t("wiz_setup"))} · ${esc(t("lamps_many", { n: pending.length }))}</div>
+        <h2 class="wh">${esc(t("wiz_which"))}</h2>
+        <p class="wlead">${esc(t("wiz_which_help"))}</p>
         <div class="wpicklist">
           ${pending.map((d) => `
             <div class="wpick">
-              <button class="idbtn" data-identify="${d.entry_id}" title="Blink this lamp">💡</button>
+              <button class="idbtn" data-identify="${d.entry_id}" title="${esc(t("identify_title"))}">💡</button>
               <span class="wpi"><b>${esc(d.name)}</b>${d.model ? `<small>${esc(d.model)}</small>` : ""}</span>
-              <button class="wbtn small" data-pick="${d.entry_id}">Set up ›</button>
+              <button class="wbtn small" data-pick="${d.entry_id}">${esc(t("wiz_set_up"))} ›</button>
             </div>`).join("")}
         </div>`;
     } else if (w.step === "intro") {
       body = `
-        ${pending.length > 1 ? `<button class="wback" data-go="pick" style="margin-bottom:12px">← Choose another lamp</button>` : ""}
-        <div class="weyebrow">Welcome</div>
-        <h2 class="wh">Let's set up your lamp</h2>
-        <p class="wlead">Setting up <b>${esc((this._wizDev() || {}).name || "your lamp")}</b>. Choose how much to
-          set up now — you can change everything later.</p>
+        ${pending.length > 1 ? `<button class="wback" data-go="pick" style="margin-bottom:12px">← ${esc(t("wiz_other_lamp"))}</button>` : ""}
+        <div class="weyebrow">${esc(t("wiz_welcome"))}</div>
+        <h2 class="wh">${esc(t("wiz_intro"))}</h2>
+        <p class="wlead"><b>${esc((this._wizDev() || {}).name || "")}</b><br>${esc(t("wiz_intro_help"))}</p>
         <div class="wpaths">
           <button class="wpath" data-mode="basic">
             <span class="wic">⚡</span>
-            <span class="wtt"><b>Quick</b><small>Name the tank and pick a program. Done in 20 seconds.</small></span>
+            <span class="wtt"><b>${esc(t("wiz_quick"))}</b><small>${esc(t("wiz_quick_help"))}</small></span>
             <span class="wgo">›</span></button>
           <button class="wpath" data-mode="advanced">
             <span class="wic">⚙️</span>
-            <span class="wtt"><b>Advanced</b><small>Also set the light schedule / follow sunset and link CO₂.</small></span>
+            <span class="wtt"><b>${esc(t("wiz_advanced"))}</b><small>${esc(t("wiz_advanced_help"))}</small></span>
             <span class="wgo">›</span></button>
         </div>
-        <p class="wdisclaimer">Not affiliated with Chihiros. “Chihiros” and its logos are
-          trademarks of their respective owners; this is an independent, unofficial integration.</p>`;
+        <p class="wdisclaimer">${esc(t("wiz_disclaimer"))}</p>`;
     } else if (w.step === "tank") {
       const existing = [...new Set(this._devices
         .filter((d) => d.onboarded !== false && d.entry_id !== w.entry_id && d.tank)
         .map((d) => d.tank))];
       body = `${dots(0)}
-        <div class="weyebrow">Step 1 · Tank</div>
-        <h2 class="wh">What's this aquarium called?</h2>
-        <p class="wlead">The name shows at the top of the panel. Give two lamps the same
-          tank name to control them together.</p>
+        <div class="weyebrow">${esc(t("wiz_step", { n: 1 }))}</div>
+        <h2 class="wh">${esc(t("wiz_tank"))}</h2>
+        <p class="wlead">${esc(t("wiz_tank_help"))}</p>
         ${existing.length ? `
-          <div class="grouplbl">Add to an existing tank</div>
-          <div class="progs" style="margin-bottom:16px">${existing.map((t) =>
-            `<button class="prog ${w.tank === t ? "on" : ""}" data-wtank="${esc(t)}">${esc(t)}</button>`).join("")}</div>` : ""}
-        <label class="wf"><span>${existing.length ? "…or a new tank name" : "Tank name"}</span>
-          <input type="text" id="wiz-tank" value="${esc(w.tank)}" placeholder="e.g. Living room 60L"></label>
-        <button class="idbtn" id="wiz-identify" title="Blink this lamp">💡 Identify this lamp</button>
+          <div class="grouplbl">${esc(t("wiz_tank_existing"))}</div>
+          <div class="progs" style="margin-bottom:16px">${existing.map((tank) =>
+            `<button class="prog ${w.tank === tank ? "on" : ""}" data-wtank="${esc(tank)}">${esc(tank)}</button>`).join("")}</div>` : ""}
+        <label class="wf"><span>${esc(t(existing.length ? "wiz_tank_new" : "tank_placeholder"))}</span>
+          <input type="text" id="wiz-tank" value="${esc(w.tank)}" placeholder="${esc(t("wiz_tank_example"))}"></label>
+        <button class="idbtn" id="wiz-identify" title="${esc(t("identify_title"))}">💡 ${esc(t("identify_title"))}</button>
         ${(() => {
           const others = this._pendingLamps().filter((d) => d.entry_id !== w.entry_id);
           return others.length ? `
-            <div class="grouplbl" style="margin-top:18px">Also add these lamps to this tank</div>
+            <div class="grouplbl" style="margin-top:18px">${esc(t("wiz_also"))}</div>
             <div class="wpicklist">${others.map((d) => `
               <div class="wpick">
                 <input type="checkbox" class="alsobox" data-also="${d.entry_id}" ${w.also.includes(d.entry_id) ? "checked" : ""}>
                 <span class="wpi"><b>${esc(d.name)}</b>${d.model ? `<small>${esc(d.model)}</small>` : ""}</span>
-                <button class="idbtn" data-identify="${d.entry_id}" type="button" title="Blink this lamp">💡</button>
+                <button class="idbtn" data-identify="${d.entry_id}" type="button" title="${esc(t("identify_title"))}">💡</button>
               </div>`).join("")}</div>
-            <p class="sunnote">They'll get the same tank, program and schedule. Set up individually later to differ.</p>` : "";
+            <p class="sunnote">${esc(t("wiz_also_help"))}</p>` : "";
         })()}
-        ${nav("intro", "program", "Next")}`;
+        ${nav("intro", "program", t("next"))}`;
     } else if (w.step === "program") {
       const isLast = w.mode === "basic";
       body = `${dots(1)}
-        <div class="weyebrow">Step 2 · Program</div>
-        <h2 class="wh">Pick a light program</h2>
-        <p class="wlead">This sets the colour and brightness curve across the day.
-          <b>Plant Growth</b> is a good start for planted tanks.</p>
-        ${PROGRAM_GROUPS.slice(0, 2).map(([label, items]) => `
-          <div class="grouplbl">${esc(label.replace(/^[^A-Za-z]+/, ""))}</div>
-          <div class="progs">${items.map(([k, n]) =>
-            `<button class="prog ${k === w.program ? "on" : ""}" data-wprog="${k}">${n}</button>`).join("")}</div>`).join("")}
-        ${nav("tank", isLast ? "review" : "schedule", isLast ? "Review" : "Next")}`;
+        <div class="weyebrow">${esc(t("wiz_step", { n: 2 }))}</div>
+        <h2 class="wh">${esc(t("wiz_program"))}</h2>
+        <p class="wlead">${esc(t("wiz_program_help", { name: programName("plant_growth") }))}</p>
+        ${PROGRAM_GROUPS.slice(0, 2).map(([group, keys]) => `
+          <div class="grouplbl">${esc(t(`group_${group}`))}</div>
+          <div class="progs">${keys.map((k) =>
+            `<button class="prog ${k === w.program ? "on" : ""}" data-wprog="${k}">${esc(programName(k))}</button>`).join("")}</div>`).join("")}
+        ${nav("tank", isLast ? "review" : "schedule", t(isLast ? "wiz_check" : "next"))}`;
     } else if (w.step === "schedule") {
       body = `${dots(2)}
-        <div class="weyebrow">Step 3 · Schedule</div>
-        <h2 class="wh">When are the lights on?</h2>
+        <div class="weyebrow">${esc(t("wiz_step", { n: 3 }))}</div>
+        <h2 class="wh">${esc(t("wiz_schedule"))}</h2>
         <label class="sunrow"><input type="checkbox" id="wiz-fs" ${w.follow_sun ? "checked" : ""}>
-          <span>🌇 Follow the real sunset</span></label>
+          <span>${esc(t("sched_follow_sun"))}</span></label>
         <div class="fields">
-          <label class="field ${w.follow_sun ? "dim" : ""}"><span>Start time ${w.follow_sun ? "· auto" : ""}</span>
+          <label class="field ${w.follow_sun ? "dim" : ""}"><span>${esc(t("sched_start"))}${w.follow_sun ? ` · ${esc(t("sched_auto"))}` : ""}</span>
             <input type="time" id="wiz-start" value="${w.start}" ${w.follow_sun ? "disabled" : ""}></label>
-          <label class="field"><span>Day length <b id="wiz-len-val">${w.len.toFixed(1)} h</b></span>
+          <label class="field"><span>${esc(t("sched_length"))} <b id="wiz-len-val">${esc(hours(w.len))}</b></span>
             <input type="range" id="wiz-len" min="1" max="14" step="0.5" value="${w.len}"></label>
         </div>
-        <p class="sunnote">${w.follow_sun
-          ? "Sunset is anchored to the sun; change the day length to shift the start."
-          : "Manual window — start and end times are fixed."}</p>
-        ${nav("program", "co2", "Next")}`;
+        <p class="sunnote">${esc(t(w.follow_sun ? "wiz_sun_help" : "wiz_manual_help"))}</p>
+        ${nav("program", "co2", t("next"))}`;
     } else if (w.step === "co2") {
-      const options = ['<option value="">— none (skip) —</option>'].concat(
+      const options = [`<option value="">${esc(t("co2_none"))}</option>`].concat(
         (this._switches || []).map((s) =>
           `<option value="${esc(s.entity_id)}" ${s.entity_id === w.co2 ? "selected" : ""}>${esc(s.name)}</option>`)
       ).join("");
       body = `${dots(3)}
-        <div class="weyebrow">Step 4 · CO₂ <span class="muted" style="font-weight:400">· optional</span></div>
-        <h2 class="wh">Link CO₂?</h2>
-        <p class="wlead">Pick a switch that follows the photoperiod automatically
-          (an hour before on, an hour before off). Changeable later.</p>
-        <label class="wf"><span>CO₂ switch</span>
+        <div class="weyebrow">${esc(t("wiz_step", { n: 4 }))} <span class="muted" style="font-weight:400">· ${esc(t("optional"))}</span></div>
+        <h2 class="wh">${esc(t("wiz_co2"))}</h2>
+        <p class="wlead">${esc(t("wiz_co2_help"))}</p>
+        <label class="wf"><span>${esc(t("co2_switch"))}</span>
           <select id="wiz-co2">${options}</select></label>
-        ${nav("schedule", "review", "Review")}`;
+        ${nav("schedule", "review", t("wiz_check"))}`;
     } else if (w.step === "review") {
       const adv = w.mode === "advanced";
       const startMin = timeToMin(w.start);
       const span = `${minToTime(startMin)}–${minToTime(startMin + Math.round(w.len * 60))}`;
-      const label = (PROGRAMS.find((p) => p[0] === w.program) || [null, w.program])[1];
+      const label = programName(w.program);
       const rows = [
-        ["Tank", esc(w.tank)], ["Program", esc(label)],
+        [t("section_aquarium"), esc(w.tank)], [t("program"), esc(label)],
       ].concat(adv ? [
-        ["Schedule", `${w.follow_sun ? "Follow sunset" : "Manual"} · ${w.len.toFixed(1)} h · ${span}`],
-        ["CO₂", w.co2 ? "Linked" : "Not set"],
+        [t("section_schedule"), `${esc(t(w.follow_sun ? "sched_follow_sun" : "sched_manual"))} · ${esc(hours(w.len))}${w.follow_sun ? "" : ` · ${span}`}`],
+        [t("section_co2"), esc(t(w.co2 ? "wiz_linked" : "wiz_not_set"))],
       ] : []);
       body = `${dots(adv ? 4 : 2)}
-        <div class="weyebrow">Almost done</div>
-        <h2 class="wh">Quick check</h2>
-        <p class="wlead">Does this look right? You can change everything later in the panel.</p>
+        <div class="weyebrow">${esc(t("wiz_almost"))}</div>
+        <h2 class="wh">${esc(t("wiz_review"))}</h2>
+        <p class="wlead">${esc(t("wiz_review_help"))}</p>
         <div class="wrev">${rows.map(([k, v]) =>
-          `<div class="wr"><span>${k}</span><b>${v}</b></div>`).join("")}</div>
-        ${nav(adv ? "co2" : "program", "__apply", "✓ Apply")}`;
+          `<div class="wr"><span>${esc(k)}</span><b>${v}</b></div>`).join("")}</div>
+        ${nav(adv ? "co2" : "program", "__apply", `✓ ${esc(t("wiz_apply"))}`)}`;
     } else if (w.step === "applying") {
       body = `<div class="wcenter">
-        <div class="confirm pending" style="justify-content:center"><span class="spin"></span>Setting up…</div></div>`;
+        <div class="confirm pending" style="justify-content:center"><span class="spin"></span>${esc(t("wiz_applying"))}</div></div>`;
     } else if (w.step === "done") {
-      const label = (PROGRAMS.find((p) => p[0] === w.program) || [null, w.program])[1];
+      const label = programName(w.program);
       const doneIds = [w.entry_id, ...(w.also || [])];
       const remaining = this._devices.filter((d) => d.onboarded === false && !doneIds.includes(d.entry_id)).length;
       const nLamps = doneIds.length;
       body = `<div class="wcenter">
         <div class="wdone">✓</div>
-        <h2 class="wh">Done — ${esc(w.tank)} is set up</h2>
-        <p class="wlead">${nLamps > 1 ? `${nLamps} lamps grouped · ` : ""}The <b>${esc(label)}</b> program is now running.</p>
-        <button class="wbtn" data-go="__next">${remaining ? `Set up next lamp (${remaining}) →` : "Go to the panel →"}</button></div>`;
+        <h2 class="wh">${esc(t("wiz_done", { name: w.tank }))}</h2>
+        <p class="wlead">${nLamps > 1 ? `${esc(t("lamps_many", { n: nLamps }))} · ` : ""}${esc(t("wiz_running", { name: label }))}</p>
+        <button class="wbtn" data-go="__next">${esc(t(remaining ? "wiz_next_lamp" : "wiz_to_panel", { n: remaining }))} →</button></div>`;
     }
 
     this.shadowRoot.getElementById("root").innerHTML =
       `<section class="card wcard">${body}</section>
-       <majikan-donate accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc((this._devices[0] || {}).version || "")}"></majikan-donate>`;
+       <majikan-donate lang="${esc(I18N.lang)}" accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc((this._devices[0] || {}).version || "")}"></majikan-donate>`;
     this._bindWizard();
   }
 
@@ -1056,7 +1052,7 @@ class ChihirosPanel extends HTMLElement {
     r.querySelectorAll("[data-identify]").forEach((b) =>
       b.addEventListener("click", () => {
         this._ws({ type: "chihiros_plus/identify", entry_id: b.dataset.identify }).catch(() => {});
-        this._toast("Blinking lamp…");
+        this._toast(t("toast_blinking"));
       }));
     r.querySelectorAll("[data-go]").forEach((b) =>
       b.addEventListener("click", () => this._wizNav(b.dataset.go)));
@@ -1064,11 +1060,11 @@ class ChihirosPanel extends HTMLElement {
     if (fs) fs.addEventListener("change", () => { w.follow_sun = fs.checked; this._renderWizard(); });
     const len = r.getElementById("wiz-len");
     const lenVal = r.getElementById("wiz-len-val");
-    if (len) len.addEventListener("input", () => { w.len = +len.value; if (lenVal) lenVal.textContent = `${w.len.toFixed(1)} h`; });
+    if (len) len.addEventListener("input", () => { w.len = +len.value; if (lenVal) lenVal.textContent = hours(w.len); });
     const idb = r.getElementById("wiz-identify");
     if (idb) idb.addEventListener("click", () => {
       if (w.entry_id) this._ws({ type: "chihiros_plus/identify", entry_id: w.entry_id }).catch(() => {});
-      this._toast("Blinking lamp…");
+      this._toast(t("toast_blinking"));
     });
   }
 
@@ -1102,15 +1098,17 @@ class ChihirosPanel extends HTMLElement {
     // Set up the chosen lamp plus any others ticked to share this tank, by id,
     // so renaming the tank can't misdirect the follow-up commands.
     const ids = [w.entry_id, ...(w.also || [])];
-    const send = (build) => Promise.allSettled(ids.map((id) => this._ws(build(id))));
+    const send = (build) => this._sendAll(ids, build);
     this._wizGo("applying");
     try {
       await send((id) => ({ type: "chihiros_plus/set_tank", entry_id: id, tank: w.tank }));
       await send((id) => ({ type: "chihiros_plus/set_program", entry_id: id, program: w.program }));
       if (w.mode === "advanced") {
         await send((id) => ({ type: "chihiros_plus/set_follow_sun", entry_id: id, enabled: !!w.follow_sun }));
+        // A start time means "don't follow the sun", so only send one when set by hand.
         await send((id) => ({ type: "chihiros_plus/set_schedule", entry_id: id,
-          start_minute: timeToMin(w.start), day_length_minutes: Math.round(w.len * 60) }));
+          ...(w.follow_sun ? {} : { start_minute: timeToMin(w.start) }),
+          day_length_minutes: Math.round(w.len * 60) }));
         if (w.co2) {
           await send((id) => ({ type: "chihiros_plus/set_co2", entry_id: id, switch: w.co2, before_on: 60, before_off: 60 }));
         }
@@ -1118,7 +1116,7 @@ class ChihirosPanel extends HTMLElement {
       await send((id) => ({ type: "chihiros_plus/complete_onboarding", entry_id: id }));
       this._wizGo("done");
     } catch (err) {
-      this._toast("Setup failed — try again", "error");
+      this._toast(t("toast_save_failed"), "error");
       this._wizGo("review");
     }
   }
@@ -1131,7 +1129,9 @@ class ChihirosPanel extends HTMLElement {
   _openSettings(section) {
     this._settingsReturn = this.shadowRoot.activeElement || null;
     this._settings = section || this._settings || "aquarium";
+    this._notifyServices = this._switches = null;   // may have changed since
     this._renderSettingsDialog();
+    this._load();
     this._escHandler = (ev) => { if (ev.key === "Escape") this._closeSettings(); };
     window.addEventListener("keydown", this._escHandler);
     const close = this.shadowRoot.getElementById("settings-close");
@@ -1332,7 +1332,7 @@ class ChihirosPanel extends HTMLElement {
       <div class="srow"><span class="stitle">${esc(t("about_issues"))}</span>
         <a class="pbtn" href="https://github.com/joohann/chihiros_plus/issues" target="_blank" rel="noopener">GitHub</a></div>
       <p class="muted small">${esc(t("about_note"))}</p>
-      <majikan-donate accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc(dev.version || "")}"></majikan-donate>`;
+      <majikan-donate lang="${esc(I18N.lang)}" accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc(dev.version || "")}"></majikan-donate>`;
   }
 
   async _setGearPanel(enabled) {
@@ -1353,7 +1353,7 @@ class ChihirosPanel extends HTMLElement {
     return `<div class="dev">
       <span class="led" style="background:${CONN_COLOR[d.connection]}"></span>
       <span class="nm">${esc(d.name)}${d.model ? ` <span class="model">· ${esc(d.model)}</span>` : ""}</span>
-      <button class="idbtn" data-identify="${d.entry_id}" title="Blink this lamp">💡 Identify</button>
+      <button class="idbtn" data-identify="${d.entry_id}" title="${esc(t("identify_title"))}">💡 ${esc(t("identify"))}</button>
       <span class="meta mono">${d.rssi != null ? d.rssi + " dBm" : "—"}</span></div>`;
   }
 
@@ -1370,7 +1370,7 @@ class ChihirosPanel extends HTMLElement {
           <input type="time" id="sched-start" value="${minToTime(dev.start_minute)}" ${dev.follow_sun ? "disabled" : ""}>
         </label>
         <label class="field">
-          <span>${esc(t("sched_length"))} <b id="sched-len-val">${(dev.day_length_minutes / 60).toFixed(1)} h</b></span>
+          <span>${esc(t("sched_length"))} <b id="sched-len-val">${esc(hours(dev.day_length_minutes / 60))}</b></span>
           <input type="range" id="sched-len" min="1" max="24" step="0.5"
                  value="${(dev.day_length_minutes / 60).toFixed(1)}">
         </label>
@@ -1397,7 +1397,7 @@ class ChihirosPanel extends HTMLElement {
         <label class="field" style="min-width:100%"><span>${esc(t("moon_off_when"))}</span>
           <select id="moon-mode">${["all_night", "duration", "time", "switch", "until_switch"].map(mode).join("")}</select></label>
         ${cfg.mode === "duration" ? `
-          <label class="field"><span>${esc(t("moon_duration"))} <b id="moon-hours-val">${cfg.hours.toFixed(1)} h</b></span>
+          <label class="field"><span>${esc(t("moon_duration"))} <b id="moon-hours-val">${esc(hours(cfg.hours))}</b></span>
             <input type="range" id="moon-hours" min="0.5" max="12" step="0.5" value="${cfg.hours}"></label>` : ""}
         ${cfg.mode === "time" ? `
           <label class="field"><span>${esc(t("moon_off_at"))}</span>

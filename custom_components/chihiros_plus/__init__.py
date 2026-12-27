@@ -4,19 +4,28 @@ Local BLE only; there is no official Chihiros cloud API — "the protocol" here
 is the reverse-engineered local Nordic-UART protocol, verified against real
 WRGB II Slim hardware.
 
-Home Assistant is imported *inside* the setup functions on purpose: importing
-this package must not pull in Home Assistant, so the pure protocol/engine
-layers under it stay importable and unit-testable without HA installed. HA is
-always present when async_setup_entry actually runs.
+Home Assistant is imported *inside* the setup functions on purpose (and the
+one import at the top is optional): the pure protocol/engine layers under this
+package stay importable and unit-testable without HA installed.
 """
 from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
 
+from .const import DOMAIN
+
+try:
+    import voluptuous as vol
+    from homeassistant.helpers import config_validation as cv
+except ImportError:  # the pure layers are tested without Home Assistant
+    cv = vol = None
+
 _LOGGER = logging.getLogger(__name__)
 
 CONF_MODEL = "model"
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN) if cv else None
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -27,57 +36,69 @@ if TYPE_CHECKING:
     type ChihirosConfigEntry = ConfigEntry[ChihirosCoordinator]
 
 
-def sidebar_wanted(hass) -> bool:
-    """The shared sidebar panel shows unless every entry has it switched off."""
-    from .const import DOMAIN
-
-    entries = hass.config_entries.async_entries(DOMAIN)
-    if not entries:
-        return True
-    return any(e.options.get("sidebar", True) for e in entries)
-
-
-def gear_wanted(hass) -> bool:
-    """The gear opens the panel unless every entry has that switched off."""
-    from .const import DOMAIN
-
-    entries = hass.config_entries.async_entries(DOMAIN)
-    if not entries:
-        return True
-    return any(e.options.get("gear_panel", True) for e in entries)
+def _any_enabled(hass: HomeAssistant, option: str) -> bool:
+    """True when a lamp that isn't disabled has this panel option on."""
+    return any(
+        entry.options.get(option, True)
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.disabled_by is None
+    )
 
 
-def _register_services(hass) -> None:
-    """Domain services, registered once.
+def sidebar_wanted(hass: HomeAssistant) -> bool:
+    """The shared sidebar entry shows unless every lamp has it switched off."""
+    return _any_enabled(hass, "sidebar")
 
-    set_panel_enabled is the way back in when the panel itself fails to load:
-    with it off, the gear on the integration page opens the options dialog
-    again, where the panel can be switched back on.
+
+def gear_wanted(hass: HomeAssistant) -> bool:
+    """The gear opens the panel unless every lamp has that switched off."""
+    return _any_enabled(hass, "gear_panel")
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Set up what belongs to the integration rather than to one lamp.
+
+    Done here so it exists even while no lamp can be reached: the panel, its
+    API and the service that switches the panel off are most needed then.
     """
-    import voluptuous as vol
-    from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers.service import async_register_admin_service
+    from homeassistant.loader import async_get_integration
 
-    from .const import DOMAIN
+    from . import panel
+    from .messages import Messages
+    from .websocket import async_register as async_register_ws
 
-    if hass.services.has_service(DOMAIN, "set_panel_enabled"):
-        return
+    integration = await async_get_integration(hass, DOMAIN)
+    hass.data[DOMAIN] = {
+        "version": str(integration.version or ""),
+        "name": integration.name,
+        "messages": await hass.async_add_executor_job(
+            Messages.load, hass.config.language, integration.name
+        ),
+    }
+    async_register_ws(hass)
 
     async def _set_panel_enabled(call) -> None:
-        from . import panel
+        """The way back in when the panel itself fails to load.
 
-        enabled = bool(call.data["enabled"])
+        With it off, the gear on the integration page opens the options dialog
+        again, where the panel can be switched back on.
+        """
         for entry in hass.config_entries.async_entries(DOMAIN):
             hass.config_entries.async_update_entry(
-                entry, options={**entry.options, "gear_panel": enabled}
+                entry, options={**entry.options, "gear_panel": call.data["enabled"]}
             )
         await panel.async_sync_panel(hass)
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "set_panel_enabled",
         _set_panel_enabled,
         schema=vol.Schema({vol.Required("enabled"): cv.boolean}),
     )
+    await panel.async_sync_panel(hass)
+    return True
 
 
 def _platforms():
@@ -140,22 +161,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, _platforms())
 
-    # Websocket API + custom sidebar panel — registered once for the integration.
-    from homeassistant.loader import async_get_integration
-
+    # A lamp was added or enabled: its options may bring the panel back.
     from . import panel
-    from .const import DOMAIN
-    from .websocket import async_register as async_register_ws
 
-    # Expose the integration version so the panel footer can show it.
-    integration = await async_get_integration(hass, DOMAIN)
-    hass.data.setdefault(DOMAIN, {})["version"] = integration.version or ""
-
-    # Register websocket commands on every setup (idempotent — re-registering a
-    # command type just overwrites its handler). NOT guarded by a one-shot flag,
-    # so a reload after adding new commands actually registers them.
-    async_register_ws(hass)
-    _register_services(hass)
     await panel.async_sync_panel(hass)
     # NOTE: intentionally no options-update reload listener. Runtime settings
     # (program, schedule, follow-sun) are persisted via async_update_entry and
@@ -168,30 +176,24 @@ async def async_unload_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) ->
     """Unload a config entry and disconnect cleanly."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, _platforms())
     if unloaded:
-        coordinator = entry.runtime_data
-        await coordinator.transport.disconnect()
-        await coordinator.async_save_connection_log()
+        await entry.runtime_data.async_stop()
 
         from . import panel
-        from .const import DOMAIN
 
-        remaining = [
-            e
-            for e in hass.config_entries.async_entries(DOMAIN)
-            if e.entry_id != entry.entry_id
-        ]
-        if not remaining:
-            panel.async_remove_panel(hass)
-            hass.services.async_remove(DOMAIN, "set_panel_enabled")
+        # Gone when this was the last enabled lamp. On a plain reload it stays:
+        # a panel that disappears throws the user back to the dashboard.
+        await panel.async_sync_panel(hass)
     return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> None:
-    """Delete the lamp's stored connection log when the lamp is removed."""
+    """Clean up after a removed lamp: its connection log, maybe the panel."""
     from homeassistant.helpers.storage import Store
 
+    from . import panel
     from .coordinator import CONNECTION_LOG_STORE_VERSION, connection_log_store_key
 
     await Store(
         hass, CONNECTION_LOG_STORE_VERSION, connection_log_store_key(entry.entry_id)
     ).async_remove()
+    await panel.async_sync_panel(hass)

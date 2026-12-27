@@ -62,7 +62,7 @@ const points = Array.from({ length: 96 }, (_, i) => {
   return { m, b, rgbw: [b, b, b, b] };
 });
 const device = {
-  entry_id: "lamp1", name: "DYSL30D6469AAA95ED", tank: "Aquarium", onboarded: true, model: "WRGB II Slim",
+  entry_id: "lamp1", name: "DYSL-TEST-0001", tank: "Aquarium", onboarded: true, model: "WRGB II Slim",
   mode: "program", program_key: "plant_growth", program_name: "Plant Growth", phase: "peak", brightness: 62,
   start_minute: 600, day_length_minutes: 480, follow_sun: true, moonlight: true, moonlight_available: true,
   moonlight_mode: "switch", moonlight_hours: 3, moonlight_off_minute: 1380, moonlight_switch: "input_boolean.nachtmodus",
@@ -71,7 +71,7 @@ const device = {
   notify: { service: "notify.mobile_app_old_iphone", after: 2, reconnect: true },
   desired: [62, 58, 60, 70], confirmed: [62, 58, 60, 70], is_confirmed: true,
   connection: "connected", rssi: -57, seconds_since_success: 300,
-  seconds_unreachable: 0, connection_source: "C8:2E:18:51:A3:7A", connection_source_name: "Aquarium BT Proxy",
+  seconds_unreachable: 0, connection_source: "AA:BB:CC:DD:EE:99", connection_source_name: "Bluetooth proxy",
   connection_log: [
     { kind: "reconnected", at: ago(60 * 20 + 1), seconds: 4.8 },
     { kind: "disconnected", at: ago(60 * 20 + 1.1), rssi: -58, seconds: 660 },
@@ -80,15 +80,16 @@ const device = {
   ],
 };
 const replies = {
-  "chihiros_plus/list_devices": () => ({ devices: [device] }),
+  "chihiros_plus/list_devices": () => ({ app: "Chihiros Plus", waiting: 0, devices: [device] }),
   "chihiros_plus/get_curve": () => ({ program_key: device.program_key, program_name: device.program_name, now_minute: 760, points }),
-  "chihiros_plus/list_notify_services": () => ({ services: [{ service: "notify.mobile_app_iphone_johann", name: "iPhone" }] }),
+  "chihiros_plus/list_notify_services": () => ({ services: [{ service: "notify.mobile_app_phone", name: "iPhone" }] }),
   "chihiros_plus/list_switches": () => ({ switches: [{ entity_id: "input_boolean.nachtmodus", name: "Nachtmodus" }] }),
   "chihiros_plus/set_sidebar": (m) => { device.sidebar = m.enabled; return device; },
   "chihiros_plus/set_gear_panel": (m) => { device.gear_panel = m.enabled; return device; },
 };
 const hass = {
   language: q.get("lang") || "nl",
+  user: { is_admin: !q.get("user") },
   locale: { language: q.get("lang") || "nl" },
   themes: { darkMode: dark },
   connection: {

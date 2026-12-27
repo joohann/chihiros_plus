@@ -4,9 +4,7 @@ from __future__ import annotations
 from chihiros_plus.notify_policy import (
     normalize_after,
     push_due,
-    reconnected_message,
     split_service,
-    unreachable_message,
 )
 
 
@@ -31,9 +29,3 @@ def test_split_service_accepts_only_notify_services():
     assert split_service("notify.") is None
     assert split_service("") is None
     assert split_service(None) is None
-
-
-def test_messages():
-    assert unreachable_message("Tank", 30, "critical").startswith("CRITICAL: Tank")
-    assert "10 min" in unreachable_message("Tank", 10, "warning")
-    assert reconnected_message("Tank") == "Tank is reachable again."

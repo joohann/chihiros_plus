@@ -19,12 +19,9 @@ BASE = {"program": "natural_day", "moonlight": True, "moonlight_mode": "all_nigh
 OFF = (0, 0, 0, 0)
 
 
-def _restart(options: dict) -> tuple[str, tuple[int, int, int, int] | None]:
-    return restore_mode(
-        options.get("mode"),
-        options.get("manual"),
-        has_treatment=bool(options.get("treatment")),
-    )
+def _restart(opts):
+    """What the coordinator restores from the options after a restart."""
+    return restore_mode(opts.get("mode"), opts.get("manual"))
 
 
 def test_off_persists_across_restart():
@@ -41,15 +38,15 @@ def test_manual_colour_persists_across_restart():
 
 
 def test_restored_manual_colour_is_clamped():
-    assert restore_mode(MODE_MANUAL, [-5, 50, 150, "7"], False) == (
+    assert restore_mode(MODE_MANUAL, [-5, 50, 150, "7"]) == (
         MODE_MANUAL,
         (0, 50, 100, 7),
     )
 
 
 def test_saved_mode_without_valid_colour_keeps_default():
-    assert restore_mode(MODE_OFF, None, False) == (MODE_OFF, None)
-    assert restore_mode(MODE_MANUAL, [1, 2, 3], False) == (MODE_MANUAL, None)
+    assert restore_mode(MODE_OFF, None) == (MODE_OFF, None)
+    assert restore_mode(MODE_MANUAL, [1, 2, 3]) == (MODE_MANUAL, None)
 
 
 def test_fresh_entry_starts_in_program_mode():
@@ -73,13 +70,9 @@ def test_selecting_program_clears_saved_off():
     assert _restart(opts) == (MODE_PROGRAM, None)
 
 
-def test_active_treatment_forces_program_over_saved_off():
-    opts = persist_mode_options(BASE, MODE_OFF, OFF)
-    opts["treatment"] = {"program": "blackout", "days": 3, "started": "2026-09-01T00:00:00+00:00"}
+def test_off_during_a_treatment_survives_a_restart():
+    # Starting a treatment saves program mode, so a saved "off" is newer. The
+    # lamp used to come back on after a restart.
+    opts = {**BASE, "treatment": {"program": "algae_protection_early", "days": 7}, "mode": MODE_PROGRAM}
     assert _restart(opts) == (MODE_PROGRAM, None)
-
-
-def test_active_treatment_forces_program_over_saved_manual():
-    opts = persist_mode_options(BASE, MODE_MANUAL, (10, 20, 30, 40))
-    opts["treatment"] = {"program": "blackout", "days": 3, "started": "2026-09-01T00:00:00+00:00"}
-    assert _restart(opts) == (MODE_PROGRAM, None)
+    assert _restart(persist_mode_options(opts, MODE_OFF, OFF)) == (MODE_OFF, OFF)

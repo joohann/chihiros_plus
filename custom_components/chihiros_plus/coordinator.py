@@ -18,9 +18,11 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
+import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -39,6 +41,7 @@ from .controller import Calibration, LightController
 from .devices import ChihirosModel
 from .engine import PRESETS, LightEngine, LightState, Phase, ProgramParameters
 from .engine.programs import MOONLIGHT, NATURAL_DAY
+from .messages import Messages
 from .mode_state import (
     MODE_MANUAL,
     MODE_OFF,
@@ -50,9 +53,7 @@ from .moonlight_gate import SWITCH_MODES, moonlight_gate
 from .notify_policy import (
     normalize_after,
     push_due,
-    reconnected_message,
     split_service,
-    unreachable_message,
 )
 from .protocol import RGBW
 from .transport import Transport
@@ -75,6 +76,9 @@ APPLY_STALE_AFTER = timedelta(minutes=10)
 # often than this: a proxy that keeps dropping the link would otherwise be
 # hammered. Within this window the next 30 s tick does the reconnect instead.
 LINK_LOST_RECONNECT_MIN_GAP = timedelta(seconds=10)
+# A preview step only holds for this long. The panel sends one every second, so
+# closing the browser halfway hands the lamp back instead of leaving it stuck.
+PREVIEW_HOLD_SECONDS = 10
 # The connection log lives in .storage so it survives a restart. Writes are
 # batched: a burst of drops and reconnects becomes one file write.
 CONNECTION_LOG_STORE_VERSION = 1
@@ -130,11 +134,17 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}:{entry.title}",
             update_interval=UPDATE_INTERVAL,
         )
         self.entry = entry
         self.model = model
+        self._stopped = False
+        # Texts for notifications, in Home Assistant's language.
+        self.messages: Messages = (
+            hass.data.get(DOMAIN, {}).get("messages") or Messages({})
+        )
         self.transport = transport
         self.watchdog = Watchdog(transport, watchdog_config or WatchdogConfig())
         # History of link drops and reconnects, for diagnostics and the panel.
@@ -194,7 +204,11 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._notify_reconnect: bool = bool(entry.options.get("notify_reconnect", True))
         self._pushed = False   # a push went out for the current outage
         self._identifying = False       # true while blinking for identify
-        self._maintenance = False
+        # Temporary overlays on top of the current mode. The mode, program and
+        # any treatment stay as they are, so ending one simply uncovers them.
+        self._maintenance = False       # full white for cleaning
+        self._preview: RGBW | None = None
+        self._preview_cancel = None
         self._pending: tuple[Phase, RGBW] = (Phase.NIGHT, RGBW(0, 0, 0, 0))
         # Active timed treatment (Blackout / Algae Protection for N days), if
         # any. Persisted in options so it survives restarts.
@@ -204,12 +218,10 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Restore the last mode (manual colour / off) so a restart doesn't
         # silently resume the program. Without this, turning the lamp off is
         # forgotten on reboot and the program — including its all-night
-        # moonlight — comes back on, burning all night. A running treatment
-        # always implies program mode, so it wins.
+        # moonlight — comes back on, burning all night.
         self._mode, manual = restore_mode(
             entry.options.get("mode"),
             entry.options.get("manual"),
-            has_treatment=bool(self._treatment),
         )
         if manual is not None:
             self._manual = RGBW(*manual)
@@ -307,19 +319,54 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._program = program
         self._engine = LightEngine(self._program)
 
+    # -- immediate refresh and shutdown --------------------------------------
+
+    async def _refresh_now(self) -> None:
+        """Recompute and send right away.
+
+        ``async_request_refresh`` holds back a second call for ten seconds. For
+        a lamp that means "off" pressed shortly after another change is late.
+        Recomputing is cheap; the Bluetooth work runs in the background.
+        """
+        if not self._stopped:
+            await self.async_refresh()
+
+    async def _cancel_apply(self) -> None:
+        """Stop the write in flight, so what follows can't be overwritten."""
+        task, self._apply_task = self._apply_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def async_stop(self) -> None:
+        """Release everything: called when the entry unloads."""
+        self._stopped = True
+        self.watchdog.close()
+        self._cancel_revert()
+        self._end_preview()
+        await self._cancel_apply()
+        await self._release_co2()
+        await self.transport.disconnect()
+        await self.async_save_connection_log()
+
     async def async_set_program(self, key: str) -> None:
         if key not in PRESETS:
             raise ValueError(f"unknown program '{key}'")
-        self._cancel_revert()
-        self._treatment = None          # a manual program choice ends any treatment
-        self._maintenance = False
+        self._clear_overlays()
+        # Choosing another program ends a treatment. Choosing the treatment's
+        # own program resumes it: dropping the countdown here would leave the
+        # lamp in, say, Blackout for good.
+        if self._treatment and self._treatment["program"] != key:
+            self._cancel_revert()
+            self._treatment = None
         self._program_key = key
         self._rebuild_engine()
         self._mode = MODE_PROGRAM
         opts = {**self.entry.options, "program": key, "mode": MODE_PROGRAM}
-        opts.pop("treatment", None)
+        if not self._treatment:
+            opts.pop("treatment", None)
         self.hass.config_entries.async_update_entry(self.entry, options=opts)
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_set_schedule(
         self, start_minute: int | None, day_length_minutes: int | None
@@ -342,14 +389,16 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self.entry,
             options={
                 **self.entry.options,
-                "overrides": self._overrides,
+                # A copy: Home Assistant only saves options that differ from
+                # the ones it holds, and it would be holding this very dict.
+                "overrides": dict(self._overrides),
                 "follow_sun": self._follow_sun,
                 "mode": MODE_PROGRAM,
             },
         )
         self._rebuild_engine()
         self._mode = MODE_PROGRAM
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_set_tank(self, name: str | None) -> None:
         """Assign this lamp to a tank/aquarium group (or clear it)."""
@@ -360,14 +409,14 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         else:
             opts.pop("tank", None)
         self.hass.config_entries.async_update_entry(self.entry, options=opts)
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_complete_onboarding(self) -> None:
         """Mark first-time setup as finished so the panel shows the controls."""
         self.hass.config_entries.async_update_entry(
             self.entry, options={**self.entry.options, "onboarded": True}
         )
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_set_sidebar(self, enabled: bool) -> None:
         """Persist whether the custom panel shows in the sidebar (per entry)."""
@@ -417,7 +466,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         self._rebuild_engine()
         self._mode = MODE_PROGRAM
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_set_follow_sun(self, enabled: bool) -> None:
         """Toggle following the real sunrise/sunset."""
@@ -432,7 +481,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         self._rebuild_engine()
         self._mode = MODE_PROGRAM
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_apply_custom_program(
         self, key: str, program: ProgramParameters
@@ -444,7 +493,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._engine = LightEngine(program)
         self._mode = MODE_PROGRAM
         self._persist_mode()
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_start_temporary_program(self, key: str, days: float) -> None:
         """Run a program as a timed treatment, then auto-revert.
@@ -467,7 +516,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "days": float(days),
             "revert_to": revert_to,
         }
-        self._maintenance = False
+        self._clear_overlays()
         self._program_key = key
         self._rebuild_engine()
         self._mode = MODE_PROGRAM
@@ -481,7 +530,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             },
         )
         self._schedule_revert(days * 86400)
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     def _schedule_revert(self, seconds: float) -> None:
         self._cancel_revert()
@@ -509,17 +558,22 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._schedule_revert(remaining)
 
     async def async_stop_treatment(self) -> None:
-        """End the treatment now and revert to the remembered program."""
+        """End the treatment now and revert to the remembered program.
+
+        A lamp that was switched off or set by hand meanwhile stays that way;
+        only the program it will resume with changes.
+        """
         if not self._treatment:
             return
         revert_to = self._treatment.get("revert_to", "natural_day")
         self._treatment = None
         self._cancel_revert()
-        self.hass.config_entries.async_update_entry(
-            self.entry,
-            options={k: v for k, v in self.entry.options.items() if k != "treatment"},
-        )
-        await self.async_set_program(revert_to if revert_to in PRESETS else "natural_day")
+        self._program_key = revert_to if revert_to in PRESETS else "natural_day"
+        self._rebuild_engine()
+        opts = {**self.entry.options, "program": self._program_key}
+        opts.pop("treatment", None)
+        self.hass.config_entries.async_update_entry(self.entry, options=opts)
+        await self._refresh_now()
 
     def _cancel_revert(self) -> None:
         if self._revert_cancel is not None:
@@ -527,33 +581,55 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._revert_cancel = None
 
     async def async_set_maintenance(self, enable: bool) -> None:
-        """Interrupt the program with full white for cleaning, or resume it."""
-        if enable:
-            self._cancel_revert()
-            self._maintenance = True
-            self._manual = RGBW(100, 100, 100, 100)  # full bright white
-            self._mode = MODE_MANUAL
-            await self.async_request_refresh()
-        else:
-            self._maintenance = False
-            await self.async_set_program(self._program_key)  # back to the program
+        """Cover the current mode with full white for cleaning, or uncover it."""
+        self._clear_overlays()
+        self._maintenance = bool(enable)
+        await self._refresh_now()
+
+    async def async_preview(self, color: RGBW | None) -> None:
+        """Show one preview step, or end the preview (None). Never persisted."""
+        self._end_preview()
+        if color is not None:
+            self._preview = color
+
+            @callback
+            def _expired(_now) -> None:
+                self._preview_cancel = None
+                self._preview = None
+                self.hass.async_create_task(self._refresh_now())
+
+            self._preview_cancel = async_call_later(
+                self.hass, PREVIEW_HOLD_SECONDS, _expired
+            )
+        await self._refresh_now()
+
+    def _end_preview(self) -> None:
+        self._preview = None
+        if self._preview_cancel is not None:
+            self._preview_cancel()
+            self._preview_cancel = None
+
+    def _clear_overlays(self) -> None:
+        self._maintenance = False
+        self._end_preview()
 
     async def async_set_manual_rgbw(self, color: RGBW) -> None:
-        self._cancel_revert()
-        self._maintenance = False
+        self._clear_overlays()
         self._manual = color
         self._mode = MODE_OFF if color == RGBW(0, 0, 0, 0) else MODE_MANUAL
         self._persist_mode()
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     async def async_emergency_off(self) -> bool:
-        self._cancel_revert()
-        self._maintenance = False
+        self._clear_overlays()
         self._mode = MODE_OFF
         self._manual = RGBW(0, 0, 0, 0)
         self._persist_mode()
+        # Don't queue behind a write that may be retrying for two minutes, and
+        # don't let it finish after us with the old colour.
+        await self._cancel_apply()
         ok = await self.controller.emergency_off()
-        await self.async_request_refresh()
+        await self._refresh_now()
         return ok
 
     async def async_identify(self, cycles: int = 4) -> bool:
@@ -572,16 +648,19 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 await asyncio.sleep(0.55)
         finally:
             self._identifying = False
-        await self.async_request_refresh()   # back to the real desired output
+        await self._refresh_now()   # back to the real desired output
         return ok
 
     async def async_sync_time(self) -> bool:
         return await self.controller.sync_time(dt_util.now())
 
     async def async_reconnect(self) -> bool:
+        await self._cancel_apply()
         await self.transport.disconnect()
         ok = await self.watchdog.execute([])  # empty -> just (re)connect
         self._track_outage()
+        self._last_health_check = None        # and send the output again
+        await self._refresh_now()             # entities show the outcome now
         return ok
 
     # -- connection log persistence -----------------------------------------
@@ -618,6 +697,8 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @callback
     def _handle_link_lost(self) -> None:
+        if self._stopped:
+            return
         idle = self.watchdog.seconds_since_success()
         self.watchdog.mark_link_lost()
         if self._outage_started is None:
@@ -741,6 +822,10 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     # -- the single apply path ----------------------------------------------
 
     def _desired_state(self) -> tuple[Phase, RGBW]:
+        if self._preview is not None:
+            return Phase.PEAK, self._preview
+        if self._maintenance:
+            return Phase.PEAK, RGBW(100, 100, 100, 100)
         if self._mode == MODE_PROGRAM:
             state: LightState = self._engine.get_state(dt_util.now())
             # Helper-gated moonlight ("switch" / "until_switch").
@@ -790,6 +875,8 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return self._build_snapshot(phase, desired)
 
     def _schedule_apply(self) -> None:
+        if self._stopped:
+            return
         if self._identifying:
             return  # don't fight the identify blink; it restores state when done
         if self._apply_task is not None and not self._apply_task.done():
@@ -807,8 +894,16 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
     async def _run_apply(self) -> None:
+        """Send the pending output, and again if it changed while sending."""
+        while True:
+            sent = self._pending
+            self._apply_started = time.monotonic()
+            await self._apply_once(*sent)
+            if self._pending == sent or self._stopped or self._identifying:
+                return
+
+    async def _apply_once(self, phase: Phase, desired: RGBW) -> None:
         self._detect_silent_drop()
-        phase, desired = self._pending
         now = time.monotonic()
         health_check = (
             self._last_health_check is None
@@ -924,6 +1019,8 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         program = PRESETS.get(self._treatment["program"])
         revert = PRESETS.get(self._treatment.get("revert_to", "natural_day"), NATURAL_DAY)
         return {
+            "program": self._treatment["program"],
+            "revert_key": self._treatment.get("revert_to", "natural_day"),
             "name": program.name if program else self._treatment["program"],
             "day": min(int(total) if total >= 1 else 1, int(elapsed_days) + 1),
             "total_days": total,
@@ -935,7 +1032,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def _co2_window(self) -> tuple[int, int] | None:
         """(on, off) minute-of-day for CO₂, or None if it must not run now."""
-        if self._mode != MODE_PROGRAM:
+        if self._mode != MODE_PROGRAM or self._maintenance:
             return None
         p = self._program
         if p.max_intensity <= 0 or p.day_length_minutes < 60:
@@ -972,7 +1069,22 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             await self.hass.services.async_call(
                 "homeassistant", service, {"entity_id": self._co2_switch}, blocking=False)
 
+    async def _release_co2(self) -> None:
+        """Close the CO₂ switch if we are the one keeping it open.
+
+        For when nobody will close it later: another switch is chosen, or the
+        lamp is unloaded, disabled or removed.
+        """
+        if not self._co2_desired():
+            return
+        state = self.hass.states.get(self._co2_switch)
+        if state is not None and state.state == "on":
+            await self.hass.services.async_call(
+                "homeassistant", "turn_off", {"entity_id": self._co2_switch}, blocking=False)
+
     async def async_set_co2(self, switch, before_on, before_off) -> None:
+        if (switch or None) != self._co2_switch:
+            await self._release_co2()
         self._co2_switch = switch or None
         self._co2_before_on = max(0, min(360, int(before_on)))
         self._co2_before_off = max(0, min(360, int(before_off)))
@@ -986,7 +1098,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         else:
             opts.pop("co2_switch", None)
         self.hass.config_entries.async_update_entry(self.entry, options=opts)
-        await self.async_request_refresh()
+        await self._refresh_now()
 
     @callback
     def _co2_snapshot(self) -> dict:
@@ -1032,16 +1144,20 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self, level: str, elapsed: float, threshold: float = 0.0
     ) -> None:
         minutes = int(elapsed // 60)
-        prefix = "CRITICAL: " if level == "critical" else ""
+        text = self.messages.msg(
+            "alert_unreachable_critical" if level == "critical" else "alert_unreachable",
+            name=self.entry.title,
+            minutes=minutes,
+        )
         persistent_notification.async_create(
             self.hass,
-            f"{prefix}{self.entry.title} Bluetooth unreachable for {minutes} min.",
-            title="Chihiros aquarium light",
+            text,
+            title=self.messages.msg("alert_title"),
             notification_id=f"{DOMAIN}_{self.entry.entry_id}_unreachable",
         )
         self._unreachable_notified = True
         if push_due(threshold, self._notify_after):
-            self._push(unreachable_message(self.entry.title, minutes, level))
+            self._push(text)
         # Also fire an event so users can route it anywhere (e.g. a phone push
         # via an automation on `chihiros_plus_unreachable`).
         self.hass.bus.async_fire(
@@ -1058,7 +1174,7 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _notify_reconnected(self) -> None:
         self._unreachable_notified = False
         if self._pushed and self._notify_reconnect:
-            self._push(reconnected_message(self.entry.title))
+            self._push(self.messages.msg("alert_back", name=self.entry.title))
         self._pushed = False
         persistent_notification.async_dismiss(
             self.hass, f"{DOMAIN}_{self.entry.entry_id}_unreachable"
@@ -1069,22 +1185,21 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
     @callback
-    def _push(self, message: str, *, test: bool = False) -> bool:
-        """Send a push via the chosen notify service. Returns False if unset."""
+    def _push(self, message: str) -> None:
+        """Send a push via the chosen notify service, if there is one."""
         target = split_service(self._notify_service)
         if target is None or not self.hass.services.has_service(*target):
-            return False
-        if not test:
-            self._pushed = True
+            return
+        self._pushed = True
         self.hass.async_create_background_task(
             self.hass.services.async_call(
-                *target,
-                {"title": "Chihiros aquarium light", "message": message},
-                blocking=False,
+                *target, self._push_data(message), blocking=False
             ),
             name=f"{self.name}_notify",
         )
-        return True
+
+    def _push_data(self, message: str) -> dict[str, str]:
+        return {"title": self.messages.msg("alert_title"), "message": message}
 
     async def async_set_notify(
         self, service: str | None, after: int | None, reconnect: bool | None
@@ -1106,11 +1221,20 @@ class ChihirosCoordinator(DataUpdateCoordinator[CoordinatorData]):
             opts.pop("notify_service", None)
         self.hass.config_entries.async_update_entry(self.entry, options=opts)
 
-    @callback
-    def async_test_notify(self) -> bool:
-        return self._push(
-            f"Test from {self.entry.title}: notifications work.", test=True
-        )
+    async def async_test_notify(self) -> bool:
+        """Send a test and wait for it. False when it could not be sent."""
+        target = split_service(self._notify_service)
+        if target is None or not self.hass.services.has_service(*target):
+            return False
+        message = self.messages.msg("alert_test", name=self.entry.title)
+        try:
+            await self.hass.services.async_call(
+                *target, self._push_data(message), blocking=True
+            )
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning("%s: test notification failed: %s", self.name, err)
+            return False
+        return True
 
     @callback
     def _notify_snapshot(self) -> dict:

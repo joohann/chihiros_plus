@@ -1,0 +1,10 @@
+# Test configuration only; the integration itself has no build step.
+#   uv pip install "homeassistant==<version>" "pytest-homeassistant[bluetooth]==<version>"
+#   python -m pytest tests                                       (real Home Assistant)
+#   python -m pytest custom_components/chihiros_plus/tests -p no:homeassistant   (pure logic)
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-p no:respx"
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -28,9 +28,19 @@ TERNARY_PATTERN = re.compile(r"""\bt\(\s*[^()]*\?\s*["']([a-z0-9_]+)["']\s*:\s*[
 NOTICE_PATTERN = re.compile(r"""["'](problem_[a-z0-9_]+)["']""")
 
 
+# Backend texts: self.messages.msg("key" ...) and its ternary form.
+MSG_PATTERN = re.compile(r"""\bmsg\(\s*["']([a-z0-9_]+)["'](?:\s+if\s[^,)]*?\selse\s+["']([a-z0-9_]+)["'])?""", re.S)
+# programName(k) in the panel.
+PROGRAM_PATTERN = re.compile(r"""\bprogramName\(\s*["']([a-z0-9_]+)["']""")
+
+
 def used_keys() -> set[str]:
     source = PANEL_JS.read_text()
+    backend = "\n".join(path.read_text() for path in ROOT.glob("*.py"))
     keys = set(KEY_PATTERN.findall(source))
+    for pair in MSG_PATTERN.findall(backend):
+        keys.update(key for key in pair if key)
+    keys.update(f"program_{key}" for key in PROGRAM_PATTERN.findall(source))
     keys.update(NOTICE_PATTERN.findall(source))
     for pair in TERNARY_PATTERN.findall(source):
         keys.update(pair)

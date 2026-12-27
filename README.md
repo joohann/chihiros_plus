@@ -69,7 +69,7 @@ have another model and want to help verify it, open an issue.
 
 ## Requirements
 
-- Home Assistant **2024.12** or newer.
+- Home Assistant **2026.3** or newer.
 - Bluetooth in Home Assistant — a supported local adapter **or** an
   [ESPHome Bluetooth Proxy](https://esphome.io/components/bluetooth_proxy.html).
 - The lamp must be **within good BLE range** of a *connectable* adapter/proxy
@@ -81,7 +81,7 @@ have another model and want to help verify it, open an issue.
 
 1. HACS → ⋮ → **Custom repositories**.
 2. Add `https://github.com/joohann/chihiros_plus` as category **Integration**.
-3. Install **Chihiros Aquarium Light**, then restart Home Assistant.
+3. Install **Chihiros Plus**, then restart Home Assistant.
 
 ### Manual
 
@@ -94,7 +94,7 @@ Copy `custom_components/chihiros_plus/` into your Home Assistant
    time).
 2. Home Assistant usually **auto-discovers** the lamp — you'll see a *Chihiros
    discovered* card in **Settings → Devices & Services**.
-3. Otherwise: **+ Add Integration → Chihiros**, and pick the lamp.
+3. Otherwise: **+ Add Integration → Chihiros Plus**, and pick the lamp.
 
 Each lamp becomes its own device with a `light`, sensors, numbers, a program
 `select`, and buttons.
@@ -112,16 +112,23 @@ be picked up from far away, but **connecting** needs a good signal
 
 ## The panel
 
-A **Aquarium** entry appears in the sidebar (dragon icon). It shows:
+A **Chihiros Plus** entry appears in the sidebar (dragon icon). It shows:
 
 - the live 24-hour light curve with a "now" marker;
 - the current brightness and per-channel R/G/B/W output;
 - **desired vs confirmed** status (honest — "Applying…", "confirmed", or
   "not confirmed");
-- the program picker (grouped *with moonlight* / *dark night*);
-- the schedule (follow-sun, start time, day length) in a collapsible section;
-- **Preview on lamp**, **Maintenance**, **Reconnect**, **Turn off**;
-- tank grouping (give lamps the same tank name to control them together).
+- the program picker, with moonlight as an add-on;
+- **Preview**, **Maintenance**, **Reconnect**, **Turn off**;
+- a **gear** (administrators only) with every setting: aquarium and lamps,
+  schedule, moonlight, CO₂, notifications, connection log and display.
+
+The panel follows Home Assistant's language (English and Dutch). Users without
+control over the lamp's light entity can look but not touch.
+
+If the panel ever fails to load, run `chihiros_plus.set_panel_enabled` with
+`enabled: false`: the gear on the integration page then opens a plain options
+dialog again.
 
 ## Programs
 
@@ -139,14 +146,20 @@ cure.
 | Moonlight | Bounded night-only moonlight |
 | Algae Protection (early) | Short photoperiod, lower intensity, optional midday pause |
 | Plant Recovery | Stable, moderate, consistent photoperiod |
+| Siesta | Day with a dark midday break |
+| Cloudy Day | Dim and slightly cooler |
+| Vacation | Short, dim day while you are away |
+| Blackout | Fully dark; run it as a timed treatment |
 
 ## Services
 
 - `chihiros_plus.apply_preset` — switch to a built-in program
 - `chihiros_plus.set_rgbw` — set all four channels directly (manual mode)
 - `chihiros_plus.start_algae_protection` — run algae protection for N days, then revert
+- `chihiros_plus.start_blackout` — keep the light off for N days, then revert
 - `chihiros_plus.sync_time` — push HA local time to the lamp's clock
 - `chihiros_plus.emergency_off` — attempt immediate off and report if confirmed
+- `chihiros_plus.set_panel_enabled` — whether the gear opens the panel (administrators)
 
 ## Fail-safe behaviour & limitations
 
@@ -155,6 +168,8 @@ cure.
   is shown but the confirmed state is **UNKNOWN**.
 - A BLE device **cannot be turned off if no BLE link is possible at all** — the
   panel/emergency-off will report that it could not be confirmed.
+- While the link is down the lamp **holds its last output**: it has no schedule of
+  its own to fall back on.
 - The watchdog surfaces prolonged outages as notifications (warning/critical).
 - Uploading the schedule to the lamp's **on-device auto mode** (so it keeps a
   correct day/night cycle even during a total BLE loss) is a planned hardware

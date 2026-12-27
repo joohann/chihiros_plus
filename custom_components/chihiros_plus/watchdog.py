@@ -7,9 +7,9 @@ wrapping every command in a retry/reconnect ladder, tracking how long the
 lamp has been unreachable, and — crucially — never reporting a command as
 confirmed unless the link acknowledged it.
 
-The primary fail-safe against a total BLE loss is the lamp's *own* on-device
-schedule (uploaded by the controller); this watchdog is the second layer,
-covering manual control and surfacing the unreachable condition to the user.
+There is no schedule on the lamp itself to fall back on (that upload is not
+implemented): while the link is down the lamp holds its last output. Getting
+the link back, and telling the user when that fails, is all this can do.
 
 This module is BLE- and HA-independent: it depends only on the ``Transport``
 interface and injectable clock/sleep, so the whole ladder is unit-testable
@@ -91,11 +91,28 @@ class Watchdog:
         self.config = config or WatchdogConfig()
         self._clock = clock
         self._sleep = sleep
+        self._lock = asyncio.Lock()
+        self._closed = False
         self.status = WatchdogStatus()
+
+    def close(self) -> None:
+        """Refuse every further command (the lamp is being unloaded).
+
+        A late timer or a command still in flight would otherwise reconnect
+        and hold the lamp's only connection, out of reach of its successor.
+        """
+        self._closed = True
 
     # -- command execution with retry/reconnect ladder ----------------------
 
     async def execute(self, frames: Sequence[bytes]) -> bool:
+        """Send frames, one command at a time (see ``_execute``)."""
+        async with self._lock:
+            if self._closed:
+                return False
+            return await self._execute(frames)
+
+    async def _execute(self, frames: Sequence[bytes]) -> bool:
         """Send frames, retrying and reconnecting on failure.
 
         Returns True only if every frame was acknowledged (the caller may then

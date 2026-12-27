@@ -35,7 +35,7 @@ BUTTONS: tuple[ChihirosButtonDescription, ...] = (
         translation_key="refresh",
         icon="mdi:refresh",
         entity_category=EntityCategory.CONFIG,
-        press_fn=lambda c: c.async_request_refresh(),
+        press_fn=lambda c: c.async_refresh(),
     ),
     ChihirosButtonDescription(
         key="reconnect",

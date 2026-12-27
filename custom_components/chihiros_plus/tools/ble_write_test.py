@@ -10,7 +10,7 @@ each command is acknowledged by the lamp (our "confirmed" signal).
 
 Run it yourself in Terminal.app (needs macOS Bluetooth permission):
 
-    cd /Volumes/config/custom_components/chihiros_plus/tools
+    cd custom_components/chihiros_plus/tools
     ./.probe-venv/bin/pip install -q bleak   # if not already
     ./.probe-venv/bin/python ble_write_test.py
 

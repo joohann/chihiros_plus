@@ -71,7 +71,7 @@ const device = {
   notify: { service: "notify.mobile_app_old_iphone", after: 2, reconnect: true },
   desired: [62, 58, 60, 70], confirmed: [62, 58, 60, 70], is_confirmed: true,
   connection: "connected", rssi: -57, seconds_since_success: 300,
-  seconds_unreachable: 0, connection_source: "AA:BB:CC:DD:EE:99", connection_source_name: "Aquarium BT Proxy",
+  seconds_unreachable: 0, connection_source: "AA:BB:CC:DD:EE:99", connection_source_name: "Bluetooth proxy",
   connection_log: [
     { kind: "reconnected", at: ago(60 * 20 + 1), seconds: 4.8 },
     { kind: "disconnected", at: ago(60 * 20 + 1.1), rssi: -58, seconds: 660 },
@@ -80,7 +80,7 @@ const device = {
   ],
 };
 const replies = {
-  "chihiros_plus/list_devices": () => ({ devices: [device] }),
+  "chihiros_plus/list_devices": () => ({ app: "Chihiros Plus", waiting: 0, devices: [device] }),
   "chihiros_plus/get_curve": () => ({ program_key: device.program_key, program_name: device.program_name, now_minute: 760, points }),
   "chihiros_plus/list_notify_services": () => ({ services: [{ service: "notify.mobile_app_phone", name: "iPhone" }] }),
   "chihiros_plus/list_switches": () => ({ switches: [{ entity_id: "input_boolean.nachtmodus", name: "Nachtmodus" }] }),
@@ -89,6 +89,7 @@ const replies = {
 };
 const hass = {
   language: q.get("lang") || "nl",
+  user: { is_admin: !q.get("user") },
   locale: { language: q.get("lang") || "nl" },
   themes: { darkMode: dark },
   connection: {

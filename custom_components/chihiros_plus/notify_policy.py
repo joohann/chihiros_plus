@@ -32,12 +32,3 @@ def split_service(service: str | None) -> tuple[str, str] | None:
     if domain != "notify" or not name:
         return None
     return domain, name
-
-
-def unreachable_message(name: str, minutes: int, level: str) -> str:
-    prefix = "CRITICAL: " if level == "critical" else ""
-    return f"{prefix}{name} has been unreachable over Bluetooth for {minutes} min."
-
-
-def reconnected_message(name: str) -> str:
-    return f"{name} is reachable again."

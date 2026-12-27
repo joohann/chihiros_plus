@@ -78,15 +78,20 @@ class LightEngine:
             (peak_start, p.max_intensity),
         ]
         pause = p.midday_pause
-        if pause and start < pause.start_minute < day_end:
-            pend = pause.start_minute + pause.duration_minutes
-            ramp = min(15, max(1, pause.duration_minutes // 4))
-            curve += [
-                (pause.start_minute, p.max_intensity),
-                (pause.start_minute + ramp, pause.intensity),
-                (max(pause.start_minute + ramp, pend - ramp), pause.intensity),
-                (pend, p.max_intensity),
-            ]
+        if pause:
+            # Only the part that falls inside the plateau. The day moves (it
+            # follows the sunset) while the pause sits at a fixed time; letting
+            # it run into a ramp made the light jump from off to full.
+            pstart = max(pause.start_minute, peak_start)
+            pend = min(pause.start_minute + pause.duration_minutes, sunset_start)
+            if pend - pstart >= 60:  # shorter would be a flicker, not a pause
+                ramp = 15
+                curve += [
+                    (pstart, p.max_intensity),
+                    (pstart + ramp, pause.intensity),
+                    (pend - ramp, pause.intensity),
+                    (pend, p.max_intensity),
+                ]
         curve += [
             (sunset_start, p.max_intensity),
             (day_end, 0.0),

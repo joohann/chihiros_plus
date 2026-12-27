@@ -135,6 +135,16 @@ async def test_failed_test_message_is_reported(hass, setup, ask):
     assert (await ask(entry, "test_notify", {}))["result"] == {"sent": False}
 
 
+@pytest.mark.parametrize("reachable", [True, False])
+async def test_off_reports_whether_the_lamp_confirmed(setup, ask, reachable):
+    """The snapshot's own ``confirmed`` (a colour) used to hide the answer."""
+    entry, c, lamp = await setup()
+    c.watchdog._sleep = _instant
+    lamp.offline = not reachable
+    result = (await ask(entry, "emergency_off", {}))["result"]
+    assert result["off_confirmed"] is reachable
+
+
 async def test_panel_without_a_reachable_lamp(hass, transports, make_entry, ask, _bluetooth):
     """Out of reach at start: panel and escape hatch must still be there."""
     _bluetooth.return_value = None

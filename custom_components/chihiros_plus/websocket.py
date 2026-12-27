@@ -410,7 +410,7 @@ async def ws_emergency_off(hass, connection, msg: dict[str, Any]) -> None:
     if (coordinator := _target(hass, connection, msg)) is None:
         return
     ok = await coordinator.async_emergency_off()
-    connection.send_result(msg["id"], {"confirmed": ok, **coordinator.snapshot()})
+    connection.send_result(msg["id"], {**coordinator.snapshot(), "off_confirmed": ok})
 
 
 @websocket_api.websocket_command(

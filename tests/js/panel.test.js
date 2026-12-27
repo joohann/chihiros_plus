@@ -65,10 +65,14 @@ test("a failed save is reported, not shown as saved", async () => {
 });
 
 test("'off' without confirmation is an error", async () => {
-  const p = await open({ replies: { emergency_off: { confirmed: false } } });
+  const p = await open({ replies: { emergency_off: { ...lamp({ confirmed: null }), off_confirmed: false } } });
   await p.panel._emergencyOff();
   assert.match(p.toast(), /error .*did not confirm/);
   p.done();
+  const ok = await open({ replies: { emergency_off: { ...lamp(), off_confirmed: true } } });
+  await ok.panel._emergencyOff();
+  assert.match(ok.toast(), /ok Lamp is off/);
+  ok.done();
 });
 
 test("setup with 'follow the sun' does not send a start time", async () => {

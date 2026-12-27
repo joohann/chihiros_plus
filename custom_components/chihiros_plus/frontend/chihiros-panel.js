@@ -333,7 +333,7 @@ class ChihirosPanel extends HTMLElement {
     this._toast(t("toast_turning_off"));
     try {
       const res = await this._fanout((id) => ({ type: "chihiros_plus/emergency_off", entry_id: id }));
-      const ok = res.every((r) => r.confirmed !== false);
+      const ok = res.every((r) => r.off_confirmed === true);
       this._toast(t(ok ? "toast_off_ok" : "toast_off_unconfirmed"), ok ? "ok" : "error");
     } catch (err) {
       this._toast(t("toast_off_unconfirmed"), "error");

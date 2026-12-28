@@ -14,7 +14,8 @@
     },
     "abort": {
       "no_devices_found": "Geen nieuwe Chihiros-lampen in de buurt gevonden. Controleer of de lamp stroom heeft, dichtbij genoeg is en niet verbonden is met de My Chihiros-app.",
-      "already_configured": "Deze lamp is al ingesteld."
+      "already_configured": "Deze lamp is al ingesteld.",
+      "not_a_light": "Dit Chihiros-apparaat is geen lamp en wordt nog niet ondersteund."
     }
   },
   "entity": {
@@ -191,6 +192,11 @@
         },
         "description": "Waar het paneel te zien is. Staat de tandwieloptie aan, dan opent het tandwiel op deze pagina het paneel en staan alle instellingen daar. Uitzetten kan in het paneel onder Weergave, of met de actie chihiros_plus.set_panel_enabled."
       }
+    }
+  },
+  "exceptions": {
+    "not_a_light": {
+      "message": "{name} is geen lamp en wordt nog niet ondersteund. Verwijder het uit deze integratie; er is niets naartoe gestuurd."
     }
   }
 }

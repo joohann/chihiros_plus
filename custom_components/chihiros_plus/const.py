@@ -38,6 +38,23 @@ KNOWN_NAME_PREFIXES: Final[dict[str, str]] = {
 # is "probably Chihiros" during discovery, even for an unmapped model.
 FAMILY_NAME_PREFIX: Final = "DY"
 
+# Chihiros devices that share the family prefix and the UART service but are
+# not lamps. They must never receive lamp commands: "manual mode" alone would
+# stop a heater's own schedule. Prefixes from TheMicDiet/chihiros-led-control.
+NOT_A_LIGHT_PREFIXES: Final[tuple[str, ...]] = (
+    "DYHET", "DYH1T",                                             # heaters
+    "DYDOSE", "DYTDOS", "DYNDOS",                                 # dosing pumps
+    "DYPCO2", "DYAPRCO2", "DYCO2", "DYNCO2", "DYNSCO2",           # CO2 controllers
+    "DYFAN", "DYNFAN",                                            # cooling fans
+    "DYMIXR",                                                     # magnetic stirrer
+    "DYCHIL",                                                     # chiller
+)
+
+
+def is_known_non_light(name: str | None) -> bool:
+    """True when the Bluetooth name belongs to a Chihiros device without a lamp."""
+    return (name or "").upper().startswith(NOT_A_LIGHT_PREFIXES)
+
 # Channel index -> logical channel, for RGBW devices (WRGB II Slim).
 CHANNEL_RED: Final = 0
 CHANNEL_GREEN: Final = 1

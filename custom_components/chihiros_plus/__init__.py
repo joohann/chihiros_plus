@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from .const import DOMAIN
+from .const import DOMAIN, is_known_non_light
 
 try:
     import voluptuous as vol
@@ -119,7 +119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
     from homeassistant.components import bluetooth
     from homeassistant.const import CONF_ADDRESS
     from homeassistant.core import callback
-    from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
     from .bluetooth import HAChihirosTransport
     from .coordinator import ChihirosCoordinator
@@ -135,6 +135,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
     if ble_device is None:
         raise ConfigEntryNotReady(
             f"Chihiros lamp {address} not currently reachable via Bluetooth"
+        )
+
+    # Up to 0.9.1 a heater or pump could be added as a lamp. Stop before the
+    # first command goes out; the title may be renamed, so check both names.
+    if is_known_non_light(entry.title) or is_known_non_light(str(ble_device.name)):
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="not_a_light",
+            translation_placeholders={"name": entry.title},
         )
 
     transport = HAChihirosTransport(ble_device, entry.title)

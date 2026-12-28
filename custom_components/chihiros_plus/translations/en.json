@@ -14,7 +14,8 @@
     },
     "abort": {
       "no_devices_found": "No unconfigured Chihiros lights found nearby. Make sure the light is powered, in range, and not connected to the My Chihiros app.",
-      "already_configured": "This light is already configured."
+      "already_configured": "This light is already configured.",
+      "not_a_light": "This Chihiros device is not a lamp and is not supported yet."
     }
   },
   "entity": {
@@ -191,6 +192,11 @@
         },
         "description": "Where the panel shows up. With the gear option on, the gear button on this page opens the panel, and every setting lives there. Switch it off from the panel's Display settings, or with the chihiros_plus.set_panel_enabled service."
       }
+    }
+  },
+  "exceptions": {
+    "not_a_light": {
+      "message": "{name} is not a lamp and is not supported yet. Remove it from this integration; nothing was sent to it."
     }
   }
 }

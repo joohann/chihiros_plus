@@ -22,11 +22,18 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 
 from . import CONF_MODEL
-from .const import DOMAIN, FAMILY_NAME_PREFIX, UART_SERVICE_UUID
+from .const import (
+    DOMAIN,
+    FAMILY_NAME_PREFIX,
+    UART_SERVICE_UUID,
+    is_known_non_light,
+)
 from .devices import model_for_name
 
 
 def _looks_like_chihiros(info: BluetoothServiceInfoBleak) -> bool:
+    if is_known_non_light(info.name):
+        return False
     name = (info.name or "").upper()
     has_uart = UART_SERVICE_UUID.lower() in [u.lower() for u in info.service_uuids]
     return has_uart or name.startswith(FAMILY_NAME_PREFIX)
@@ -62,6 +69,8 @@ class ChihirosConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
         """Handle a lamp discovered automatically over Bluetooth."""
+        if is_known_non_light(discovery_info.name):
+            return self.async_abort(reason="not_a_light")
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
         self._discovered = discovery_info

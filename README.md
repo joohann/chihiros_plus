@@ -1,207 +1,206 @@
 <p align="center">
-  <img src="custom_components/chihiros_plus/brand/logo.svg" width="180" alt="Chihiros Plus">
+  <img src="docs/images/banner.png" alt="Chihiros Plus. Your aquarium light in Home Assistant. Local Bluetooth, no cloud.">
 </p>
 
-<h1 align="center">Chihiros Plus</h1>
+<!-- ha-marketplace:exclude-start -->
+<p align="center">
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=joohann&repository=chihiros_plus&category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" height="48" alt="Open your Home Assistant instance and open a repository in the Marketplace."></a>
+  <br>
+  <sub>Opens Chihiros Plus in the Marketplace of your Home Assistant</sub>
+</p>
+<!-- ha-marketplace:exclude-end -->
 
 <p align="center">
-  A standalone Home Assistant integration for Chihiros BLE aquarium lights —
-  local control, an aquarium-grade lighting engine, and a Bluetooth watchdog.
+  <a href="https://github.com/joohann/chihiros_plus/releases/latest"><img src="https://img.shields.io/github/v/release/joohann/chihiros_plus?style=for-the-badge&color=f13f49&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2026.3%2B-18bcf2?style=for-the-badge" alt="Home Assistant 2026.3 or newer">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0a9d94?style=for-the-badge" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/joohann/chihiros_plus/actions/workflows/hassfest.yml"><img src="https://github.com/joohann/chihiros_plus/actions/workflows/hassfest.yml/badge.svg" alt="hassfest"></a>
-  <a href="https://github.com/joohann/chihiros_plus/actions/workflows/validate.yml"><img src="https://github.com/joohann/chihiros_plus/actions/workflows/validate.yml/badge.svg" alt="HACS"></a>
-  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" alt="HACS Custom"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+    <img src="docs/images/panel-light.png" alt="The Chihiros Plus panel on a laptop: today's light curve, brightness, colour channels and the active program">
+  </picture>
 </p>
 
-<p align="center">
-  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=joohann&repository=chihiros_plus&category=integration">
-    <img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open in HACS">
-  </a>
-</p>
+## Will it work for me?
 
-<p align="center"><sub>Click the badge to add this repository to HACS in your Home Assistant.</sub></p>
-
----
-
-## What it does
-
-This integration controls Chihiros aquarium lights **entirely locally over
-Bluetooth Low Energy (BLE)** — no cloud account, no dependency on the *My
-Chihiros* app. It is designed as a complete **aquarium lighting controller**,
-not just a "Bluetooth remote for a lamp":
-
-- ☀️ **Aquarium Light Engine** — one generic engine simulates a full day
-  (dawn → sunrise → peak → sunset → dusk → moonlight → night) from a small set
-  of parameters, with smooth interpolation between phases.
-- 🐟 **Programs / presets** — Natural Day, Plant Growth, Low Tech, High Tech,
-  Moonlight, Algae Protection (early stage), Plant Recovery. Each preset is
-  *only parameters*; they all share the same engine.
-- 🌇 **Follow the sun** — anchors the day to your real local sunrise/sunset,
-  with a configurable photoperiod (shorten the day from the front — useful
-  against algae). Manual start/length is always possible.
-- 🛡️ **Bluetooth Watchdog** — a core safety component. Retries and reconnects
-  on failure, tracks connection state, and **never reports a command as
-  confirmed unless the lamp acknowledged it** (desired vs confirmed).
-- 🧽 **Maintenance mode** — interrupt the program with full white light for
-  cleaning, then resume.
-- ▶️ **Preview on lamp** — play a whole day on the lamp in ~30 s to see the
-  program in action.
-- 🐟🐟 **Tanks / groups** — control multiple lamps over one aquarium together.
-- 🖥️ **Custom sidebar panel** — live light curve, program picker, schedule,
-  and per-lamp watchdog status.
-
-> There is **no official Chihiros API or SDK**. "The protocol" here is the
-> local, reverse-engineered BLE protocol (see *Acknowledgements*). Anything not
-> proven against hardware is deliberately not implemented.
-
-## Supported models
-
-| Model | Status |
+| Lamp | Status |
 |---|---|
-| Chihiros **WRGB II Slim** | ✅ Verified on real hardware |
-| Chihiros **WRGB II Pro** | ✅ Verified on real hardware |
+| WRGB II Slim | Tested on a real lamp |
+| WRGB II Pro | Tested on a real lamp |
+| Other Chihiros lights, heaters and dosers | Not supported yet |
 
-The architecture is model-generic (device abstraction + capability registry),
-so more Chihiros models can be added once their behaviour is verified. If you
-have another model and want to help verify it, open an issue.
+You also need:
 
-## Requirements
+- **Home Assistant 2026.3** or newer, running all the time. It sends the
+  schedule to the lamp live; the lamp does not store it.
+- **Bluetooth close to the tank**: a local adapter or an
+  [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy.html).
+  Weak signal is the most common cause of problems.
 
-- Home Assistant **2026.3** or newer.
-- Bluetooth in Home Assistant — a supported local adapter **or** an
-  [ESPHome Bluetooth Proxy](https://esphome.io/components/bluetooth_proxy.html).
-- The lamp must be **within good BLE range** of a *connectable* adapter/proxy
-  (see [Bluetooth range](#bluetooth-range) — this is the #1 cause of problems).
+Have another model? [Open an issue](https://github.com/joohann/chihiros_plus/issues)
+if you can help test it.
 
-## Installation
+## What you get
 
-### HACS (recommended)
+- **A full day of light.** Sunrise, full light, sunset and moonlight, with
+  smooth transitions. Pick one of 11 programs.
+- **A schedule that follows the sunset**, or fixed times if you prefer.
+- **Moonlight your way.** All night, for a few hours, until a set time, or
+  linked to a helper such as your night mode.
+- **CO₂ in step with the light.** Link a switch and it goes on and off a set
+  time before the light does.
+- **Treatments that end by themselves.** Run a blackout or algae protection for
+  a number of days, then return to your program.
+- **Honest status.** The panel says "Confirmed by the lamp" only when the lamp
+  acknowledged the command.
+- **Automatic reconnect**, with a message to your phone if the lamp stays
+  unreachable.
+- **Several lamps, one aquarium.** Give them the same tank name and the panel
+  controls them together.
 
-1. HACS → ⋮ → **Custom repositories**.
-2. Add `https://github.com/joohann/chihiros_plus` as category **Integration**.
-3. Install **Chihiros Plus**, then restart Home Assistant.
+The panel is available in English and Dutch.
 
-### Manual
+<!-- ha-marketplace:exclude-start -->
 
-Copy `custom_components/chihiros_plus/` into your Home Assistant
-`config/custom_components/` directory and restart.
+## Install
 
-## Adding a lamp
+1. Click the blue button at the top of this page. Or go to
+   **Settings → Marketplace → Add from link** and enter
+   `joohann/chihiros_plus`.
+2. Select **Install**, and restart Home Assistant if it asks you to.
 
-1. Close the **My Chihiros** app (a BLE lamp accepts only one connection at a
-   time).
-2. Home Assistant usually **auto-discovers** the lamp — you'll see a *Chihiros
-   discovered* card in **Settings → Devices & Services**.
-3. Otherwise: **+ Add Integration → Chihiros Plus**, and pick the lamp.
+The Marketplace asks you to connect a GitHub account, because this project is
+added from a link.
 
-Each lamp becomes its own device with a `light`, sensors, numbers, a program
-`select`, and buttons.
+<details>
+<summary><strong>Home Assistant 2026.10 or older, or installing by hand</strong></summary>
 
-## Bluetooth range
+The Marketplace is built in since 2026.11. On older versions, add
+`https://github.com/joohann/chihiros_plus` in HACS as a custom repository of
+the type **Integration**.
 
-BLE lamps need a *connectable* adapter close by. Advertisements (discovery) can
-be picked up from far away, but **connecting** needs a good signal
-(better than roughly **−80 dBm**). If the connection sensor stays on
-*Reconnecting* and the logs show `ESP_GATT_ERROR`, the adapter/proxy is too far.
+By hand: copy `custom_components/chihiros_plus/` to
+`config/custom_components/` and restart Home Assistant.
 
-- Best fix: place a small **ESP32 Bluetooth Proxy** right next to the tank.
-- Old CSR8510 (CSR chip) USB dongles are unreliable for connections — prefer a
-  Realtek RTL8761B dongle (e.g. TP-Link UB500) or an ESP32 proxy.
+</details>
 
-## The panel
+<!-- ha-marketplace:exclude-end -->
 
-A **Chihiros Plus** entry appears in the sidebar (dragon icon). It shows:
+## Add your lamp
 
-- the live 24-hour light curve with a "now" marker;
-- the current brightness and per-channel R/G/B/W output;
-- **desired vs confirmed** status (honest — "Applying…", "confirmed", or
-  "not confirmed");
-- the program picker, with moonlight as an add-on;
-- **Preview**, **Maintenance**, **Reconnect**, **Turn off**;
-- a **gear** (administrators only) with every setting: aquarium and lamps,
-  schedule, moonlight, CO₂, notifications, connection log and display.
+**Close the My Chihiros app first.** The lamp accepts one connection at a time.
 
-The panel follows Home Assistant's language (English and Dutch). Users without
-control over the lamp's light entity can look but not touch.
+<p align="center">
+  <img src="docs/images/add-lamp.gif" alt="Adding a lamp: under Settings, Devices and services, select Add on the discovered lamp and confirm. Open Chihiros Plus in the sidebar, name the aquarium, pick a program and select Apply.">
+</p>
 
-If the panel ever fails to load, run `chihiros_plus.set_panel_enabled` with
-`enabled: false`: the gear on the integration page then opens a plain options
-dialog again.
+Not discovered? Choose **Settings → Devices & services → Add integration →
+Chihiros Plus**. Everything else is behind the gear in the panel, for
+administrators.
 
 ## Programs
 
-Programs define parameters only; the engine renders them. Presets are
-conservative starting points, **not guarantees** — e.g. "Plant Growth" does not
-promise better growth, and "Algae Protection" is a supporting measure, not a
-cure.
-
-| Program | Idea |
+| Program | What it does |
 |---|---|
-| Natural Day | Balanced day with a soft moonlight |
-| Plant Growth | Tighter photoperiod, higher intensity, dark night |
-| Low Tech | Gentle, low intensity, long ramps |
-| High Tech | Strong intensity (configurable), dark night |
-| Moonlight | Bounded night-only moonlight |
-| Algae Protection (early) | Short photoperiod, lower intensity, optional midday pause |
-| Plant Recovery | Stable, moderate, consistent photoperiod |
-| Siesta | Day with a dark midday break |
+| Natural Day | Balanced day, a good start |
+| Plant Growth | Higher intensity, no moonlight of its own |
+| Low Tech | Gentle light with long transitions |
+| High Tech | The strongest program |
+| Siesta | A day with a dark break in the early afternoon |
 | Cloudy Day | Dim and slightly cooler |
+| Plant Recovery | Moderate and steady |
 | Vacation | Short, dim day while you are away |
-| Blackout | Fully dark; run it as a timed treatment |
+| Moonlight | Only a soft evening glow |
+| Algae Protection | Short, dim day with a dark break |
+| Blackout | Completely dark |
 
-## Services
+Programs are careful starting points, not guarantees. Algae Protection and
+Blackout support other measures and do not cure algae. A blackout also stresses
+your plants.
 
-- `chihiros_plus.apply_preset` — switch to a built-in program
-- `chihiros_plus.set_rgbw` — set all four channels directly (manual mode)
-- `chihiros_plus.start_algae_protection` — run algae protection for N days, then revert
-- `chihiros_plus.start_blackout` — keep the light off for N days, then revert
-- `chihiros_plus.sync_time` — push HA local time to the lamp's clock
-- `chihiros_plus.emergency_off` — attempt immediate off and report if confirmed
-- `chihiros_plus.set_panel_enabled` — whether the gear opens the panel (administrators)
+## Use it in automations
 
-## Fail-safe behaviour & limitations
+Each lamp is a device with a light, a program selector, sliders for red, green,
+blue and white, sensors, and buttons for things like maintenance and reconnect.
 
-- The integration **never assumes a command succeeded** without a
-  write-with-response acknowledgement. When the link is down, the desired state
-  is shown but the confirmed state is **UNKNOWN**.
-- A BLE device **cannot be turned off if no BLE link is possible at all** — the
-  panel/emergency-off will report that it could not be confirmed.
-- While the link is down the lamp **holds its last output**: it has no schedule of
-  its own to fall back on.
-- The watchdog surfaces prolonged outages as notifications (warning/critical).
-- Uploading the schedule to the lamp's **on-device auto mode** (so it keeps a
-  correct day/night cycle even during a total BLE loss) is a planned hardware
-  fail-safe; it is intentionally not shipped until its exact frame format is
-  verified against hardware.
+This starts a three-day blackout. Replace the entity with your own lamp:
+
+```yaml
+action: chihiros_plus.start_blackout
+target:
+  entity_id: light.your_lamp
+data:
+  days: 3
+```
+
+<details>
+<summary><strong>All actions</strong></summary>
+
+| Action | What it does |
+|---|---|
+| `chihiros_plus.apply_preset` | Switch to a program |
+| `chihiros_plus.set_rgbw` | Set red, green, blue and white yourself |
+| `chihiros_plus.start_algae_protection` | Run Algae Protection for a number of days |
+| `chihiros_plus.start_blackout` | Run Blackout for a number of days |
+| `chihiros_plus.emergency_off` | Switch off right away. Check *Output confirmed* for the result |
+| `chihiros_plus.sync_time` | Set the lamp's clock to Home Assistant's time |
+| `chihiros_plus.set_panel_enabled` | Choose whether the gear on the integration page opens the panel (administrators) |
+
+</details>
+
+## Good to know
+
+**If the lamp can't be reached, it stays at its last brightness.** The same
+happens while Home Assistant is not running. The program continues once the
+connection is back. Home Assistant shows a notice after 2 minutes without
+contact and updates it at 10 and 30 minutes.
 
 ## Troubleshooting
 
-- **Stuck on *Reconnecting* / `ESP_GATT_ERROR`** → weak signal; move a proxy
-  closer (see [Bluetooth range](#bluetooth-range)).
-- **Not discovered** → the My Chihiros app is still connected, or the lamp is
-  out of range of a connectable adapter.
-- **"Applying to lamp…" never confirms** → the lamp isn't acknowledging; check
-  the connection sensor and range.
+<details>
+<summary><strong>The lamp is not found</strong></summary>
 
-### Debug logging
+Close the My Chihiros app on every phone and tablet, check that the lamp has
+power, and move a Bluetooth adapter or proxy closer.
 
-```yaml
-# Developer Tools → Actions → logger.set_level
-custom_components.chihiros_plus: debug
-bleak_retry_connector: debug
-habluetooth: debug
-```
+</details>
 
-## Acknowledgements
+<details>
+<summary><strong>It keeps reconnecting, or the log shows <code>ESP_GATT_ERROR</code></strong></summary>
 
-The local BLE protocol used here was informed by public reverse-engineering
-work, in particular
-[TheMicDiet/chihiros-led-control](https://github.com/TheMicDiet/chihiros-led-control)
-and its protocol documentation. This project is an independent implementation
-with its own architecture; it is not a fork.
+The signal is probably too weak. Being found works from far away, but a
+connection needs roughly −80 dBm or better. A small ESP32 Bluetooth proxy next
+to the tank is the best fix. Old CSR8510 USB dongles are unreliable; a Realtek
+RTL8761B dongle works better.
 
-## License
+</details>
 
-[MIT](LICENSE) © Johann Huwaë
+<details>
+<summary><strong>The panel does not load</strong></summary>
+
+Refresh the browser without its cache first. Still empty? Run
+`chihiros_plus.set_panel_enabled` with `enabled: false`. The gear on the
+integration page then opens a simple options window.
+
+</details>
+
+<details>
+<summary><strong>Reporting a problem</strong></summary>
+
+On the integration page, open the ⋮ menu and choose **Enable debug logging**.
+Repeat the problem, then switch it off to download the log. Download the
+**diagnostics** from the same page. Check the log for private details before you
+attach both to an [issue](https://github.com/joohann/chihiros_plus/issues).
+
+</details>
+
+## Credits
+
+The Bluetooth protocol builds on public research, especially
+[TheMicDiet/chihiros-led-control](https://github.com/TheMicDiet/chihiros-led-control).
+Chihiros Plus is an independent, unofficial project and is not affiliated with
+Chihiros.
+
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE) © Johann Huwaë

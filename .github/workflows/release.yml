@@ -39,3 +39,5 @@ jobs:
           name: ${{ steps.ver.outputs.tag }} — Chihiros Plus
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          # v0.10.0b1 and the like: only offered to users who ask for betas.
+          prerelease: ${{ contains(steps.ver.outputs.tag, 'b') }}

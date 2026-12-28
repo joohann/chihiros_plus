@@ -3,19 +3,19 @@
     "flow_title": "{name}",
     "step": {
       "bluetooth_confirm": {
-        "description": "De Chihiros-aquariumlamp {name} toevoegen?"
+        "description": "{name} toevoegen?"
       },
       "user": {
-        "description": "Kies een gevonden Chihiros-aquariumlamp.",
+        "description": "Kies een gevonden Chihiros-lamp of -heater.",
         "data": {
           "address": "Apparaat"
         }
       }
     },
     "abort": {
-      "no_devices_found": "Geen nieuwe Chihiros-lampen in de buurt gevonden. Controleer of de lamp stroom heeft, dichtbij genoeg is en niet verbonden is met de My Chihiros-app.",
-      "already_configured": "Deze lamp is al ingesteld.",
-      "not_a_light": "Dit Chihiros-apparaat is geen lamp en wordt nog niet ondersteund."
+      "no_devices_found": "Geen nieuwe Chihiros-lampen of -heaters in de buurt gevonden. Controleer of het apparaat stroom heeft, dichtbij genoeg is en niet verbonden is met de My Chihiros-app.",
+      "already_configured": "Dit apparaat is al ingesteld.",
+      "not_supported": "Dit Chihiros-apparaat wordt nog niet ondersteund."
     }
   },
   "entity": {
@@ -50,6 +50,21 @@
       },
       "unreachable_for": {
         "name": "Duur onbereikbaar"
+      },
+      "water_temperature": {
+        "name": "Watertemperatuur"
+      },
+      "heater_power": {
+        "name": "Verbruik"
+      },
+      "configured_power": {
+        "name": "Ingesteld vermogen"
+      },
+      "hours_since_cleaning": {
+        "name": "Branduren sinds reiniging"
+      },
+      "heating_time": {
+        "name": "Totale verwarmtijd"
       }
     },
     "binary_sensor": {
@@ -58,6 +73,9 @@
       },
       "state_confirmed": {
         "name": "Uitvoer bevestigd"
+      },
+      "heater_alarm": {
+        "name": "Alarm"
       }
     },
     "select": {
@@ -195,7 +213,7 @@
     }
   },
   "exceptions": {
-    "not_a_light": {
+    "not_supported": {
       "message": "{name} is geen lamp en wordt nog niet ondersteund. Verwijder het uit deze integratie; er is niets naartoe gestuurd."
     }
   }

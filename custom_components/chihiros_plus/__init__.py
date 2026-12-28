@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from .const import DOMAIN, is_known_non_light
+from .const import DOMAIN, is_unsupported
 
 try:
     import voluptuous as vol
@@ -101,9 +101,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
-def _platforms():
+def _platforms(entry: ConfigEntry):
     from homeassistant.const import Platform
 
+    if entry.runtime_data.model.kind == "heater":
+        return [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
     return [
         Platform.LIGHT,
         Platform.SENSOR,
@@ -114,8 +116,43 @@ def _platforms():
     ]
 
 
+def _turn_into_heater(hass: HomeAssistant, entry: ConfigEntry, model) -> None:
+    """Repair a heater that 0.9.1 or older added as a lamp.
+
+    Its lamp entities go too: they never did anything useful, and a dashboard
+    button that sends lamp commands to a heater must not come back.
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    _LOGGER.warning("%s is a heater, not a lamp; it is now read-only", entry.title)
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        registry.async_remove(entity.entity_id)
+    kept = {k: v for k, v in entry.options.items() if k in ("sidebar", "gear_panel", "tank")}
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_MODEL: model.key}, options=kept
+    )
+
+
+async def _setup_heater(hass: HomeAssistant, entry: ConfigEntry, model) -> bool:
+    """Set up a heater. It loads out of reach too, and reads when it can."""
+    from . import panel
+    from .heater_coordinator import HeaterCoordinator
+
+    coordinator = HeaterCoordinator(hass, entry, model)
+    entry.runtime_data = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
+    # In the background: connecting can take a minute and must not hold up
+    # Home Assistant's start.
+    entry.async_create_background_task(
+        hass, coordinator.async_refresh(), f"{entry.title}_first_reading"
+    )
+    await panel.async_sync_panel(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> bool:
-    """Set up one lamp from a config entry."""
+    """Set up one lamp or heater from a config entry."""
     from homeassistant.components import bluetooth
     from homeassistant.const import CONF_ADDRESS
     from homeassistant.core import callback
@@ -123,7 +160,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
 
     from .bluetooth import HAChihirosTransport
     from .coordinator import ChihirosCoordinator
-    from .devices import get_model
+    from .devices import KIND_HEATER, KIND_LIGHT, get_model, model_for_name
 
     address: str = entry.data[CONF_ADDRESS]
     model = get_model(entry.data.get(CONF_MODEL, "wrgb_ii_slim"))
@@ -132,17 +169,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
         return False
 
     ble_device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
+    known = model_for_name(entry.title) or (
+        model_for_name(str(ble_device.name)) if ble_device else None
+    )
+    if model.kind == KIND_LIGHT and known is not None and known.kind == KIND_HEATER:
+        _turn_into_heater(hass, entry, known)
+        model = known
+    if model.kind == KIND_HEATER:
+        return await _setup_heater(hass, entry, model)
     if ble_device is None:
         raise ConfigEntryNotReady(
             f"Chihiros lamp {address} not currently reachable via Bluetooth"
         )
 
-    # Up to 0.9.1 a heater or pump could be added as a lamp. Stop before the
+    # Up to 0.9.1 a dosing pump and the like could be added as a lamp. Stop before the
     # first command goes out; the title may be renamed, so check both names.
-    if is_known_non_light(entry.title) or is_known_non_light(str(ble_device.name)):
+    if is_unsupported(entry.title) or is_unsupported(str(ble_device.name)):
         raise ConfigEntryError(
             translation_domain=DOMAIN,
-            translation_key="not_a_light",
+            translation_key="not_supported",
             translation_placeholders={"name": entry.title},
         )
 
@@ -168,7 +213,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
 
     await coordinator.async_load_connection_log()
     await coordinator.async_config_entry_first_refresh()
-    await hass.config_entries.async_forward_entry_setups(entry, _platforms())
+    await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
 
     # A lamp was added or enabled: its options may bring the panel back.
     from . import panel
@@ -183,7 +228,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ChihirosConfigEntry) -> bool:
     """Unload a config entry and disconnect cleanly."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, _platforms())
+    unloaded = await hass.config_entries.async_unload_platforms(entry, _platforms(entry))
     if unloaded:
         await entry.runtime_data.async_stop()
 

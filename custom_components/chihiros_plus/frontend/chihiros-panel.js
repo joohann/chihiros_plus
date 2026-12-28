@@ -13,6 +13,7 @@
 // Gedeelde "Steun de ontwikkelaar"-knop + popup (Majikan). Eén bron van
 // waarheid; ditzelfde bestand staat in elke Majikan-integratie.
 import "./majikan-donate.js";
+import { HEATER_STYLES, heaterCard, isUrgent, toPoints, valueAt } from "./heater-card.js";
 
 // Programs grouped by purpose. Keys only: names come from the language files.
 const PROGRAM_GROUPS = [
@@ -79,6 +80,8 @@ class ChihirosPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._devices = [];
+    this._heaters = [];
+    this._history = {};            // heater entry_id -> { at, points }
     this._curve = null;
     this._selected = null;
     this._timer = null;
@@ -169,6 +172,7 @@ class ChihirosPanel extends HTMLElement {
     try {
       const res = await this._ws({ type: "chihiros_plus/list_devices" });
       this._devices = res.devices || [];
+      this._heaters = res.heaters || [];
       this._waiting = res.waiting || 0;     // configured lamps that haven't started
       if (res.app) I18N.app = res.app;
       // Group lamps by tank; lamps sharing a tank name are controlled together.
@@ -176,6 +180,12 @@ class ChihirosPanel extends HTMLElement {
       for (const d of this._devices) {
         const t = d.tank || d.name;
         (this._tanks[t] = this._tanks[t] || []).push(d);
+      }
+      // A heater without a tank name belongs to the only aquarium there is.
+      const lampTanks = Object.keys(this._tanks);
+      for (const h of this._heaters) {
+        h.shownTank = h.tank || (lampTanks.length === 1 ? lampTanks[0] : h.name);
+        this._tanks[h.shownTank] = this._tanks[h.shownTank] || [];
       }
       const names = Object.keys(this._tanks);
       if (!this._selected || !this._tanks[this._selected]) {
@@ -188,6 +198,7 @@ class ChihirosPanel extends HTMLElement {
       if (leader) {
         this._curve = await this._ws({ type: "chihiros_plus/get_curve", entry_id: leader.entry_id });
       }
+      await Promise.all(this._tankHeaters().map((h) => this._loadHistory(h)));
       if (this._isAdmin() && !this._notifyServices) {
         try {
           const r = await this._ws({ type: "chihiros_plus/list_notify_services" });
@@ -214,6 +225,128 @@ class ChihirosPanel extends HTMLElement {
   _memberIds() { return this._members().map((d) => d.entry_id); }
   _leader() { return this._members()[0] || null; }
   _dev() { return this._leader(); }              // alias used across render code
+  _tankHeaters() { return this._heaters.filter((h) => h.shownTank === this._selected); }
+  // Any device of this aquarium: for choices that are not about a lamp.
+  _anyDevice() { return this._leader() || this._tankHeaters()[0] || null; }
+
+  // The last 24 hours of a heater's temperature, from Home Assistant's own
+  // history. Without a recorder there is simply no chart.
+  async _loadHistory(h) {
+    const have = this._history[h.entry_id];
+    if (!h.temperature_entity || (have && have.reading === h.measured_at && Date.now() - have.at < 3e5)) return;
+    const now = Date.now();
+    let points = [];
+    try {
+      const res = await this._ws({
+        type: "history/history_during_period", start_time: new Date(now - 864e5).toISOString(),
+        end_time: new Date(now).toISOString(), entity_ids: [h.temperature_entity],
+        minimal_response: true, no_attributes: true, significant_changes_only: false,
+      });
+      points = toPoints(res && res[h.temperature_entity], now);
+    } catch (e) { /* no recorder, or no rights to it */ }
+    this._history[h.entry_id] = { at: now, reading: h.measured_at, points };
+  }
+
+  _heaterCards(urgent) {
+    const all = this._tankHeaters();
+    return all.filter((h) => isUrgent(h) === urgent).map((h) => heaterCard(h, this._heaterContext(h, all.length))).join("");
+  }
+
+  _heaterContext(h, count) {
+    // The history is in the unit the user chose for the sensor; follow it.
+    const entity = ((this._hass && this._hass.states) || {})[h.temperature_entity];
+    const unit = (entity && entity.attributes && entity.attributes.unit_of_measurement) || "°C";
+    const locale = (this._hass.locale && this._hass.locale.language) || this._hass.language || "en";
+    const c = h.temperature;
+    return {
+      t, esc, unit,
+      num: (v) => Number(v).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+      temperature: c == null ? null : unit === "°F" ? c * 1.8 + 32 : c,
+      points: (this._history[h.entry_id] || {}).points,
+      ago: (iso) => this._fmtDur((Date.now() - new Date(iso).getTime()) / 1000),
+      clock: (iso) => this._fmtWhen(iso),
+      name: count > 1 ? h.name : "",
+    };
+  }
+
+  _bindHeaters() {
+    this.shadowRoot.querySelectorAll("[data-heater-chart]").forEach((svg) => {
+      const h = this._heaters.find((x) => x.entry_id === svg.dataset.heaterChart);
+      const tip = svg.parentElement.querySelector(".hovertip");
+      if (!h) return;
+      const { points, num, unit } = this._heaterContext(h, 1);
+      svg.addEventListener("pointermove", (ev) => {
+        this._lastInteraction = Date.now();
+        const box = svg.getBoundingClientRect();
+        const part = Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width));
+        const at = Date.now() - (1 - part) * 864e5;
+        const value = valueAt(points, at);
+        const d = new Date(at);
+        tip.hidden = value == null;
+        tip.style.left = `${Math.max(48, Math.min(box.width - 48, part * box.width))}px`;
+        tip.textContent = value == null ? "" : `${minToTime(d.getHours() * 60 + d.getMinutes())} · ${num(value)} ${unit}`;
+      });
+      svg.addEventListener("pointerleave", () => { tip.hidden = true; });
+    });
+  }
+
+  _heaterRow(h) {
+    return `<div class="dev">
+      <span class="led" style="background:${CONN_COLOR[h.connection]}"></span>
+      <span class="nm">${esc(h.name)}${h.model ? ` <span class="model">· ${esc(h.model)}</span>` : ""}</span>
+      <span class="meta mono">${h.rssi != null ? h.rssi + " dBm" : "—"}</span></div>`;
+  }
+
+  // An aquarium with a heater but no (reachable) lamp.
+  _renderHeaterOnly(root) {
+    const heaters = this._tankHeaters();
+    const first = heaters[0];
+    root.innerHTML = `
+      <div class="head">
+        <div>
+          <h1>${esc(this._selected)}</h1>
+          <div class="subline"><span class="led" style="background:${CONN_COLOR[first.connection]}"></span>${esc(t(`heaterconn_${first.connection}`))}</div>
+        </div>
+        <div class="headr">
+          ${Object.keys(this._tanks).length > 1 ? this._switcher() : ""}
+          ${this._isAdmin() ? `<button class="gear" id="open-settings" aria-label="${esc(t("settings_open"))}" title="${esc(t("settings_open"))}">${icon(GEAR_PATH, 22)}</button>` : ""}
+        </div>
+      </div>
+      ${this._waiting ? `<div class="card"><p class="muted">${esc(t("lamps_waiting"))}</p></div>` : ""}
+      ${this._heaterCards(true)}${this._heaterCards(false)}
+      <section class="card devices">
+        ${heaters.map((h) => this._heaterRow(h)).join("")}
+        <div class="util"><button id="reconnect">⟳ ${esc(t("heater_read_now"))}</button></div>
+      </section>
+      <majikan-donate lang="${esc(I18N.lang)}" accent="--chihiros-accent" contact="${CONTACT_URL}" version="${esc(first.version || "")}"></majikan-donate>
+      <div class="foot mono">${esc(t("footer"))}</div>`;
+    this._bindTankSwitch();
+    this.shadowRoot.getElementById("reconnect").addEventListener("click", () => this._readHeaters());
+    const gear = this.shadowRoot.getElementById("open-settings");
+    if (gear) gear.addEventListener("click", () => this._openSettings());
+    this._bindHeaters();
+    if (this._settings) this._refreshSettings();
+  }
+
+  async _readHeaters() {
+    this._toast(t("toast_heater_reading"));
+    try {
+      const results = await this._sendAll(this._tankHeaters().map((h) => h.entry_id),
+        (id) => ({ type: "chihiros_plus/reconnect", entry_id: id }));
+      const ok = results.every((x) => x.reconnected);
+      this._toast(t(ok ? "toast_heater_read" : "toast_heater_failed"), ok ? "ok" : "error");
+    } catch (err) { this._toast(t("toast_heater_failed"), "error"); }
+    await this._load();
+  }
+
+  _bindTankSwitch() {
+    this.shadowRoot.querySelectorAll("[data-sel]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._selected = b.dataset.sel;
+        try { localStorage.setItem("chihiros_plus_tank", this._selected); } catch (e) { /* ignore */ }
+        this._load();
+      }));
+  }
 
   // Settings and first-time setup are for administrators; the backend refuses
   // them for anyone else, so don't offer them either.
@@ -286,7 +419,7 @@ class ChihirosPanel extends HTMLElement {
     this._lastInteraction = Date.now();
     this._toast(t(enabled ? "toast_sidebar_on" : "toast_sidebar_off"), "ok");
     try {
-      await this._ws({ type: "chihiros_plus/set_sidebar", entry_id: this._dev().entry_id, enabled });
+      await this._ws({ type: "chihiros_plus/set_sidebar", entry_id: this._anyDevice().entry_id, enabled });
     } catch (err) { this._toast(t("toast_save_failed"), "error"); }
     await this._load();
   }
@@ -390,7 +523,7 @@ class ChihirosPanel extends HTMLElement {
   // -- rendering ------------------------------------------------------------
   _build() {
     this.shadowRoot.innerHTML =
-      `<style>${STYLES}</style><div id="topbar"></div><div id="root"></div><div id="dialog-root"></div><div id="toast" class="toast"></div>`;
+      `<style>${STYLES}${HEATER_STYLES}</style><div id="topbar"></div><div id="root"></div><div id="dialog-root"></div><div id="toast" class="toast"></div>`;
     this._syncTopbar();
   }
 
@@ -440,12 +573,14 @@ class ChihirosPanel extends HTMLElement {
   _render() {
     this._syncTopbar();
     const root = this.shadowRoot.getElementById("root");
-    if (!this._devices.length) {
+    if (!this._devices.length && !this._heaters.length) {
       root.innerHTML = `<div class="pagehead"><h1>${esc(I18N.app)}</h1></div>
         <div class="card"><p class="muted">${esc(t(this._waiting ? "lamps_waiting" : "no_lamps"))}</p></div>`;
       return;
     }
     const dev = this._dev();
+    if (!dev && !this._wiz && !this._pendingLamps().length) { this._renderHeaterOnly(root); return; }
+    if (!dev) { this._renderWizard(); return; }
     // Defensive defaults so a lagging/old snapshot never renders NaN.
     if (!Number.isFinite(dev.start_minute)) dev.start_minute = 420;        // 07:00
     if (!Number.isFinite(dev.day_length_minutes)) dev.day_length_minutes = 600; // 10 h
@@ -480,6 +615,7 @@ class ChihirosPanel extends HTMLElement {
         <div class="tbar"><span style="width:${Math.round((dev.treatment.progress || 0) * 100)}%"></span></div>
       </section>` : ""}
 
+      ${this._heaterCards(true)}
       <section class="card hero">
         <div class="herotop">
           <span class="now">
@@ -503,6 +639,7 @@ class ChihirosPanel extends HTMLElement {
             : `<div class="confirm unk">? ${esc(t("unconfirmed"))}</div>`}
       </section>
 
+      ${this._heaterCards(false)}
       <section class="card ctlcard progcard">
         <div class="ctl static">
           <span class="ctxt" style="width:100%"><small>${esc(t("program"))}</small>${this._progDropdown(dev)}</span>
@@ -525,8 +662,10 @@ class ChihirosPanel extends HTMLElement {
 
       <section class="card devices">
         ${this._members().map((d) => this._lampRow(d)).join("")}
+        ${this._tankHeaters().map((h) => this._heaterRow(h)).join("")}
         <div class="util">
           <button id="reconnect">⟳ ${esc(t("conn_reconnect"))}</button>
+          ${this._tankHeaters().length ? `<button id="read-heater">${esc(t("heater_read_now"))}</button>` : ""}
           <button class="off" id="off">⏻ ${esc(t("turn_off"))}</button>
         </div>
       </section>
@@ -556,12 +695,10 @@ class ChihirosPanel extends HTMLElement {
         row.hidden = q && !row.dataset.name.includes(q);
       });
     });
-    this.shadowRoot.querySelectorAll("[data-sel]").forEach((b) =>
-      b.addEventListener("click", () => {
-        this._selected = b.dataset.sel;
-        try { localStorage.setItem("chihiros_plus_tank", this._selected); } catch (e) { /* ignore */ }
-        this._load();
-      }));
+    this._bindTankSwitch();
+    this._bindHeaters();
+    const readBtn = this.shadowRoot.getElementById("read-heater");
+    if (readBtn) readBtn.addEventListener("click", () => this._readHeaters());
     const offBtn = this.shadowRoot.getElementById("off");
     if (offBtn) offBtn.addEventListener("click", () => this._emergencyOff());
     const rc = this.shadowRoot.getElementById("reconnect");
@@ -1150,14 +1287,15 @@ class ChihirosPanel extends HTMLElement {
 
   _renderSettingsDialog() {
     const root = this.shadowRoot.getElementById("dialog-root");
-    if (!root || !this._dev()) return;
+    if (!root || !this._anyDevice()) return;
+    if (!this._sections().some(([key]) => key === this._settings)) this._settings = "aquarium";
     const lamps = this._members().length;
     root.innerHTML = `
       <div class="scrim" id="scrim"><div class="scrimin" id="scrimin">
         <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
           <header>
             <h2 id="dlg-title">${esc(t("settings_title"))}</h2>
-            <span class="dlgmeta">${esc(this._selected)} · ${esc(t(lamps === 1 ? "lamps_one" : "lamps_many", { n: lamps }))}</span>
+            <span class="dlgmeta">${esc(this._selected)}${lamps ? ` · ${esc(t(lamps === 1 ? "lamps_one" : "lamps_many", { n: lamps }))}` : ""}</span>
             <span class="grow"></span>
             <button class="iconbtn" id="settings-close" aria-label="${esc(t("close"))}">${icon(CLOSE_PATH)}</button>
           </header>
@@ -1166,7 +1304,7 @@ class ChihirosPanel extends HTMLElement {
             <section class="pane" id="pane" tabindex="-1"></section>
           </div>
           <footer>${icon("M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z", 16)}${esc(t("settings_autosave"))}
-            <span class="grow"></span><span class="mono">v${esc(this._dev().version || "")}</span></footer>
+            <span class="grow"></span><span class="mono">v${esc(this._anyDevice().version || "")}</span></footer>
         </div>
       </div></div>`;
     const scrim = root.querySelector("#scrim");
@@ -1179,13 +1317,19 @@ class ChihirosPanel extends HTMLElement {
     this._fillSettings();
   }
 
+  /** Without a lamp only the sections that are not about lamps remain. */
+  _sections() {
+    return this._dev() ? SECTIONS : SECTIONS.filter(([key]) => ["aquarium", "display", "about"].includes(key));
+  }
+
   /** Rail + visible section. Called on open, on every rail click and after data reloads. */
   _fillSettings() {
     const rail = this.shadowRoot.getElementById("rail");
     const pane = this.shadowRoot.getElementById("pane");
     if (!rail || !pane) return;
-    const dev = this._dev();
-    rail.innerHTML = SECTIONS.map(([key, path]) => {
+    const dev = this._anyDevice();
+    if (!this._sections().some(([key]) => key === this._settings)) this._settings = "aquarium";
+    rail.innerHTML = this._sections().map(([key, path]) => {
       const bad = this._sectionProblem(key, dev);
       return `<button data-section="${key}" class="${key === this._settings ? "on" : ""}"
           ${key === this._settings ? 'aria-current="page"' : ""}>
@@ -1339,7 +1483,7 @@ class ChihirosPanel extends HTMLElement {
     this._lastInteraction = Date.now();
     this._toast(t(enabled ? "toast_gear_on" : "toast_gear_off"), "ok");
     try {
-      await this._ws({ type: "chihiros_plus/set_gear_panel", entry_id: this._dev().entry_id, enabled });
+      await this._ws({ type: "chihiros_plus/set_gear_panel", entry_id: this._anyDevice().entry_id, enabled });
     } catch (err) { this._toast(t("toast_save_failed"), "error"); }
     await this._load();
   }
@@ -1449,7 +1593,14 @@ class ChihirosPanel extends HTMLElement {
           <button class="idbtn" data-identify="${d.entry_id}" title="${esc(t("identify_title"))}">${esc(t("identify"))}</button>
           <input type="text" class="tankinput" data-tank="${d.entry_id}" value="${esc(d.tank)}"
                  placeholder="${esc(t("tank_placeholder"))}" aria-label="${esc(t("tank_name_for", { name: d.name }))}">
-        </div>`).join("")}`;
+        </div>`).join("")}
+      ${this._heaters.map((h) => `
+        <div class="tankrow">
+          <span class="tankname">${esc(h.name)}${h.model ? ` <small class="model">· ${esc(h.model)}</small>` : ""}</span>
+          <input type="text" class="tankinput" data-tank="${h.entry_id}" value="${esc(h.shownTank)}"
+                 placeholder="${esc(t("tank_placeholder"))}" aria-label="${esc(t("tank_name_for", { name: h.name }))}">
+        </div>`).join("")}
+      ${this._heaters.length ? `<p class="muted small">${esc(t("heater_tank_help"))}</p>` : ""}`;
   }
 
   _notifyContent(dev) {

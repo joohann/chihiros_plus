@@ -10,6 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+KIND_LIGHT = "light"
+KIND_HEATER = "heater"
+
+
 @dataclass(frozen=True, slots=True)
 class ChihirosModel:
     """Capabilities of one Chihiros model."""
@@ -21,6 +25,7 @@ class ChihirosModel:
     supports_white: bool = True
     supports_moonlight: bool = True
     name_prefixes: tuple[str, ...] = field(default_factory=tuple)
+    kind: str = KIND_LIGHT
 
     @property
     def channel_count(self) -> int:

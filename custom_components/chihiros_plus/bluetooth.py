@@ -38,10 +38,12 @@ class HAChihirosTransport:
         name: str,
         *,
         notify_handler: NotifyHandler | None = None,
+        parser: Callable[[bytes], object] = parse_notification,
     ) -> None:
         self._ble_device = ble_device
         self._name = name
         self._notify_handler = notify_handler
+        self._parser = parser
         self._client: BleakClientWithServiceCache | None = None
         self._lock = asyncio.Lock()
         self._rssi: int | None = None
@@ -136,6 +138,6 @@ class HAChihirosTransport:
         if self._notify_handler is None:
             return
         try:
-            self._notify_handler(parse_notification(bytes(data)))
+            self._notify_handler(self._parser(bytes(data)))
         except Exception:  # pragma: no cover - never let a notify crash us
             _LOGGER.exception("%s: notify handler error", self._name)

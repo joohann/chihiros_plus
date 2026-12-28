@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PANEL_JS = ROOT / "frontend" / "chihiros-panel.js"
+PANEL_JS = [ROOT / "frontend" / name for name in ("chihiros-panel.js", "heater-card.js")]
 TRANSLATIONS = ROOT / "frontend" / "translations"
 BASE_LANGUAGE = "en"
 
@@ -35,7 +35,7 @@ PROGRAM_PATTERN = re.compile(r"""\bprogramName\(\s*["']([a-z0-9_]+)["']""")
 
 
 def used_keys() -> set[str]:
-    source = PANEL_JS.read_text()
+    source = "\n".join(path.read_text() for path in PANEL_JS)
     backend = "\n".join(path.read_text() for path in ROOT.glob("*.py"))
     keys = set(KEY_PATTERN.findall(source))
     for pair in MSG_PATTERN.findall(backend):

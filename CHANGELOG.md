@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.10.0b1: Heater Pro, read-only (beta)
+
+**Not tested on a real heater by us yet.** The protocol comes from
+[TheMicDiet/chihiros-led-control](https://github.com/TheMicDiet/chihiros-led-control),
+where it was checked on real Heater Pros. Feedback is welcome in
+[issue #1](https://github.com/joohann/chihiros_plus/issues/1).
+
+- **Heaters** (`DYHET…`, and `DYH1T…` untested) can be added: water
+  temperature, power, power setting, heating time and alarms, plus a card with
+  the last 24 hours in the panel.
+- **Read-only.** The only thing ever sent is the question "what is your
+  status". The target temperature is not shown, because the heater does not
+  report it.
+- **The My Chihiros app stays usable.** Every 5 minutes there is a short
+  connection to read the heater, then it is released. An alarm can therefore
+  show up about 5 minutes late. Do not rely on it as your only safeguard.
+- Readings older than about 15 minutes become unavailable instead of being
+  shown as current.
+- The diagnostics file holds the raw answers of the heater, without its serial
+  number. Please attach it when something is off.
+
+### Fixed
+
+- **A heater, dosing pump, CO₂ controller, fan or stirrer is no longer added as
+  a lamp.** Up to 0.9.1 it was treated as a WRGB II Slim and got lamp commands,
+  which can switch a heater to manual mode. A heater that was added that way is
+  turned into a read-only heater; its lamp entities are removed. The other
+  devices are refused and get no commands.
+
 ## v0.9.1 — Audit: treatments, saving, rights and languages
 
 Needs Home Assistant **2026.3** or newer. (0.9.0 already did, but wrongly

@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import ChihirosCoordinator
+from .devices import KIND_HEATER
 from .entity import ChihirosEntity
 
 
@@ -64,7 +65,13 @@ async def async_setup_entry(
     hass: HomeAssistant, entry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(ChihirosButton(coordinator, desc) for desc in BUTTONS)
+    # A heater is read-only: all it offers is a new reading.
+    buttons = (
+        [b for b in BUTTONS if b.key == "refresh"]
+        if coordinator.model.kind == KIND_HEATER
+        else BUTTONS
+    )
+    async_add_entities(ChihirosButton(coordinator, desc) for desc in buttons)
 
 
 class ChihirosButton(ChihirosEntity, ButtonEntity):

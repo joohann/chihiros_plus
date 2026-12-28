@@ -32,18 +32,27 @@ const lamp = (extra) => ({
   connection_log: [], ...extra,
 });
 
-async function open({ devices = [lamp()], admin = true, language = "en", fail = [], replies = {}, waiting = 0 } = {}) {
+const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+const heater = (extra) => ({
+  entry_id: "heater1", name: "Heater 1", model: "Heater Pro", tank: null, connection: "connected", rssi: -63,
+  interval_minutes: 5, temperature: 24.8, temperature_entity: "sensor.water", measured_at: ago(2),
+  measurement_fresh: true, status_fresh: true, power: 120, configured_power: 200, hours_since_cleaning: 203,
+  alarms: [], sidebar: true, gear_panel: true, version: "1.0", ...extra,
+});
+const alarm = (key) => ({ key, since: ago(10) });
+
+async function open({ heaters = [], states = {}, devices = [lamp()], admin = true, language = "en", fail = [], replies = {}, waiting = 0 } = {}) {
   const sent = [];
   const panel = document.createElement("chihiros-panel");
   document.body.append(panel);
   panel._sleep = async () => {};
   panel.hass = {
-    language, user: { is_admin: admin }, themes: { darkMode: false },
+    language, states, user: { is_admin: admin }, themes: { darkMode: false },
     connection: { sendMessagePromise: async (msg) => {
       const type = msg.type.split("/")[1];
       sent.push({ ...msg, type });
       if (fail.includes(type)) throw { code: "failed", message: "<img src=x onerror=alert(1)>" };
-      if (type === "list_devices") return { app: "Test App", waiting, devices: structuredClone(devices) };
+      if (type === "list_devices") return { app: "Test App", waiting, devices: structuredClone(devices), heaters: structuredClone(heaters) };
       if (type === "get_curve") return { now_minute: 700, points: [{ m: 0, b: 0, rgbw: [0, 0, 0, 0] }, { m: 1425, b: 50, rgbw: [50, 50, 50, 50] }] };
       if (type === "list_switches") return { switches: [{ entity_id: "switch.co2", name: "CO2" }] };
       if (type === "list_notify_services") return { services: [] };
@@ -150,6 +159,98 @@ test("Dutch leaves no English and no bare keys behind", async () => {
     assert.doesNotMatch(w.$("#root").textContent, /\b(Next|Back|Review|Step|Tank|Setup|Manual)\b|(wiz|program)_[a-z_]+|\{\w+\}/, step);
   }
   w.done();
+});
+
+const history = { "sensor.water": [
+  { s: "24.4", lu: Date.now() / 1000 - 80000 }, { s: "unavailable", lu: Date.now() / 1000 - 50000 },
+  { s: "25.1", lu: Date.now() / 1000 - 40000 }, { s: "24.8", lu: Date.now() / 1000 - 300 },
+] };
+const text = (p) => p.$("#root").textContent.replace(/\s+/g, " ");
+
+test("a heater is shown with the only aquarium, below the lamp", async () => {
+  const p = await open({ heaters: [heater()], replies: { history_during_period: history } });
+  assert.match(text(p), /24\.8 °C.*120 W.*200 W.*203 h.*No alarms/);
+  assert.match(text(p), /24\.4 to 25\.1 °C/);
+  // The hour it was unavailable is a gap, not a line drawn through it.
+  const paths = [...p.panel.shadowRoot.querySelectorAll(".hplot path")].map((x) => x.getAttribute("d"));
+  assert.equal(paths.length, 4);
+  assert.ok(paths.every((d) => /^M[\d.]+ [\d.]+(H[\d.]+V[\d.]+)+/.test(d)), "steps, no slopes");
+  const cards = [...p.panel.shadowRoot.querySelectorAll(".hero, .hcard")];
+  assert.ok(cards[0].classList.contains("hero"));
+  assert.ok(p.$("#off"));
+  p.done();
+});
+
+test("an urgent alarm moves the heater to the top, cleaning does not", async () => {
+  const first = (p) => p.$(".hero, .hcard").className;
+  const urgent = await open({ heaters: [heater({ alarms: [alarm("water_overheat")] })] });
+  assert.match(first(urgent), /hcard alarm/);
+  assert.match(text(urgent), /Water too warm/);
+  assert.doesNotMatch(text(urgent), /No alarms/);
+  urgent.done();
+  const mild = await open({ heaters: [heater({ alarms: [alarm("needs_cleaning")] })] });
+  assert.match(first(mild), /hero/);
+  assert.match(text(mild), /Needs cleaning/);
+  mild.done();
+});
+
+test("old readings are not presented as current", async () => {
+  const p = await open({ heaters: [heater({ connection: "offline", measurement_fresh: false, status_fresh: false,
+    measured_at: ago(43), alarms: [alarm("water_overheat")] })] });
+  assert.match(text(p), /Last reading, 43 min ago/);
+  assert.match(text(p), /Alarms unknown/);
+  assert.doesNotMatch(text(p), /No alarms|Not heating|120 W|Water too warm/);
+  p.done();
+});
+
+test("an aquarium with only a heater works, settings included", async () => {
+  const p = await open({ devices: [], heaters: [heater()], replies: { reconnect: { reconnected: false } } });
+  assert.match(text(p), /Heater 1.*24\.8 °C/);
+  assert.equal(p.$("#off"), null);
+  assert.ok(!types(p.sent).includes("get_curve"));
+  p.panel._openSettings("co2");
+  await tick(10);
+  assert.deepEqual([...p.panel.shadowRoot.querySelectorAll("[data-section]")].map((b) => b.dataset.section),
+    ["aquarium", "display", "about"]);
+  for (const section of ["aquarium", "display", "about"]) {
+    p.panel._openSettings(section);
+    await tick(10);
+    assert.doesNotMatch(p.$("#pane").textContent, /undefined|\{\w+\}/, section);
+  }
+  await p.panel._setSidebar(false);
+  assert.ok(p.sent.some((m) => m.type === "set_sidebar" && m.entry_id === "heater1"));
+  await p.panel._readHeaters();
+  assert.match(p.toast(), /error Couldn't read the heater/);
+  p.done();
+});
+
+test("lamp commands never go to a heater", async () => {
+  const p = await open({ heaters: [heater()] });
+  await p.panel._setMaintenance(true);
+  await p.panel._emergencyOff();
+  await p.panel._setCo2("switch.co2", 60, 60);
+  await p.panel._reconnect();
+  assert.ok(!p.sent.some((m) => m.entry_id === "heater1"));
+  p.done();
+});
+
+test("the heater follows the unit of the sensor", async () => {
+  const p = await open({ heaters: [heater({ temperature: 25 })],
+    states: { "sensor.water": { attributes: { unit_of_measurement: "°F" } } } });
+  assert.match(text(p), /77\.0 °F/);
+  p.done();
+});
+
+test("the heater card is translated and escaped", async () => {
+  const keys = ["insufficient_water", "power_too_low", "water_overheat", "needs_cleaning",
+    "exceeds_protection_temperature", "heating_failure", "sensor_failure", "unknown"];
+  const evil = "<img src=x>";
+  const p = await open({ language: "nl", heaters: [heater({ name: evil, alarms: keys.map(alarm) }), heater({ entry_id: "h2" })],
+    replies: { history_during_period: history } });
+  assert.equal(p.$("#root img"), null);
+  assert.match(text(p), /24,8 °C/);
+  assert.doesNotMatch(text(p), /[a-z]+_[a-z_]+|\{\w+\}|undefined|\b(Heating|Measured|Read-only)\b/);
+  p.done();
 });
 
 test.after(() => setTimeout(() => process.exit(process.exitCode ?? 0), 50));

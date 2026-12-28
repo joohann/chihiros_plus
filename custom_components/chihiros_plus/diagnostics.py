@@ -7,6 +7,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .coordinator import ChihirosCoordinator
+from .devices import KIND_HEATER
+from .heater_coordinator import HeaterCoordinator
 
 
 _MAC = re.compile(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
@@ -28,9 +30,33 @@ def _redact(value: Any, name: str) -> Any:
     return value
 
 
+def _heater_report(heater: HeaterCoordinator) -> dict[str, Any]:
+    """Readings plus the raw answers, so an unknown heater can be added."""
+    snapshot = heater.snapshot()
+    return {
+        "model": heater.model.name,
+        # The first letters tell the type; the rest is the serial number.
+        "name_prefix": heater.entry.title[:5] if heater.entry.title.startswith("DY") else None,
+        # The entity id and tank name can hold the serial number in lower case.
+        "readings": {
+            k: v
+            for k, v in snapshot.items()
+            if k not in ("name", "entry_id", "temperature_entity", "tank")
+        },
+        "failures_in_a_row": heater.failures,
+        "last_error": heater.last_error,
+        "frames": [
+            {"at": at.isoformat(), "hex": data, "understood": known}
+            for at, data, known in heater.frames
+        ],
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry
 ) -> dict[str, Any]:
+    if entry.runtime_data.model.kind == KIND_HEATER:
+        return _redact(_heater_report(entry.runtime_data), entry.title)
     coordinator: ChihirosCoordinator = entry.runtime_data
     data = coordinator.data
     status = coordinator.watchdog.status

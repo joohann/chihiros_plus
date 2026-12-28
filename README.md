@@ -29,7 +29,8 @@
 |---|---|
 | WRGB II Slim | Tested on a real lamp |
 | WRGB II Pro | Tested on a real lamp |
-| Other Chihiros lights, heaters and dosers | Not supported yet |
+| Heater Pro (`DYHET…`) | Beta, read-only: only in the beta version |
+| Other Chihiros lights and dosers | Not supported yet |
 
 You also need:
 

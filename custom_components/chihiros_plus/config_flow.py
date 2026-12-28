@@ -1,4 +1,4 @@
-"""Config flow: discover a Chihiros lamp over Bluetooth and add it.
+"""Config flow: discover a Chihiros lamp or heater over Bluetooth and add it.
 
 Discovery matches on the Nordic UART service (robust) and the DY* name family.
 The model is guessed from the advertised name prefix; the user confirms.
@@ -26,13 +26,13 @@ from .const import (
     DOMAIN,
     FAMILY_NAME_PREFIX,
     UART_SERVICE_UUID,
-    is_known_non_light,
+    is_unsupported,
 )
-from .devices import model_for_name
+from .devices import KIND_LIGHT, ChihirosModel, model_for_name
 
 
 def _looks_like_chihiros(info: BluetoothServiceInfoBleak) -> bool:
-    if is_known_non_light(info.name):
+    if is_unsupported(info.name):
         return False
     name = (info.name or "").upper()
     has_uart = UART_SERVICE_UUID.lower() in [u.lower() for u in info.service_uuids]
@@ -69,8 +69,8 @@ class ChihirosConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
         """Handle a lamp discovered automatically over Bluetooth."""
-        if is_known_non_light(discovery_info.name):
-            return self.async_abort(reason="not_a_light")
+        if is_unsupported(discovery_info.name):
+            return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
         self._discovered = discovery_info
@@ -123,6 +123,18 @@ class ChihirosConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
+    def _initial_options(self, model: ChihirosModel | None) -> dict[str, Any]:
+        if model is None or model.kind == KIND_LIGHT:
+            # New lamps start un-onboarded so the panel offers a first-time
+            # setup. Existing entries have no such key -> treated as onboarded.
+            return {"onboarded": False}
+        # The panel is shared: a heater follows the choice already made for it.
+        others = self._async_current_entries(include_ignore=False)
+        return {
+            key: any(entry.options.get(key, True) for entry in others) or not others
+            for key in ("sidebar", "gear_panel")
+        }
+
     def _create_entry(self, info: BluetoothServiceInfoBleak) -> ConfigFlowResult:
         model = model_for_name(info.name or "")
         return self.async_create_entry(
@@ -131,9 +143,7 @@ class ChihirosConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_ADDRESS: info.address,
                 CONF_MODEL: model.key if model else "wrgb_ii_slim",
             },
-            # New lamps start un-onboarded so the panel offers a first-time
-            # setup. Existing entries have no such key -> treated as onboarded.
-            options={"onboarded": False},
+            options=self._initial_options(model),
         )
 
 

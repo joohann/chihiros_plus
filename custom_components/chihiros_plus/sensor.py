@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import CoordinatorData
+from .devices import KIND_HEATER
 from .entity import ChihirosEntity
 
 
@@ -69,6 +70,11 @@ async def async_setup_entry(
     hass: HomeAssistant, entry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    if coordinator.model.kind == KIND_HEATER:
+        from .heater_entities import heater_sensors
+
+        async_add_entities(heater_sensors(coordinator))
+        return
     async_add_entities(ChihirosSensor(coordinator, desc) for desc in SENSORS)
 
 

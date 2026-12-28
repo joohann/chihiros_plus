@@ -21,6 +21,8 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .coordinator import ChihirosCoordinator
+from .devices import KIND_LIGHT
+from .heater_coordinator import HeaterCoordinator
 from .protocol import RGBW
 
 # What list_switches offers. Anything else (a lock, a cover) is refused.
@@ -56,7 +58,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_identify)
 
 
-def _coordinators(hass: HomeAssistant) -> list[ChihirosCoordinator]:
+def _coordinators(hass: HomeAssistant) -> list[ChihirosCoordinator | HeaterCoordinator]:
     return [
         entry.runtime_data
         for entry in hass.config_entries.async_entries(DOMAIN)
@@ -67,13 +69,17 @@ def _coordinators(hass: HomeAssistant) -> list[ChihirosCoordinator]:
 def _allowed(hass: HomeAssistant, connection, entry_id: str, policy: str) -> bool:
     """Whether this user may read / control the lamp.
 
-    The panel follows the rights on the lamp's light entity, so it never offers
-    more than the dashboard does. Settings are for administrators only.
+    The panel follows the rights on the lamp's light entity (for a heater: its
+    temperature sensor), so it never offers more than the dashboard does.
+    Settings are for administrators only.
     """
     if connection.user.is_admin:
         return True
-    entity_id = er.async_get(hass).async_get_entity_id(
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
         "light", DOMAIN, f"{entry_id}_light"
+    ) or registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry_id}_water_temperature"
     )
     return entity_id is not None and connection.user.permissions.check_entity(
         entity_id, policy
@@ -81,14 +87,23 @@ def _allowed(hass: HomeAssistant, connection, entry_id: str, policy: str) -> boo
 
 
 def _target(
-    hass: HomeAssistant, connection, msg: dict[str, Any], policy: str = POLICY_CONTROL
-) -> ChihirosCoordinator | None:
-    """The lamp a command is for; answers with an error and None otherwise."""
+    hass: HomeAssistant,
+    connection,
+    msg: dict[str, Any],
+    policy: str = POLICY_CONTROL,
+    *,
+    lamps_only: bool = True,
+) -> ChihirosCoordinator | HeaterCoordinator | None:
+    """The device a command is for; answers with an error and None otherwise.
+
+    Heaters are refused unless the command says it can handle them.
+    """
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if (
         entry is None
         or entry.domain != DOMAIN
         or getattr(entry, "runtime_data", None) is None
+        or (lamps_only and entry.runtime_data.model.kind != KIND_LIGHT)
     ):
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Unknown device")
         return None
@@ -105,15 +120,15 @@ def ws_list_devices(hass, connection, msg: dict[str, Any]) -> None:
         e for e in hass.config_entries.async_entries(DOMAIN) if e.disabled_by is None
     ]
     loaded = _coordinators(hass)
+    visible = [
+        c for c in loaded if _allowed(hass, connection, c.entry.entry_id, POLICY_READ)
+    ]
     connection.send_result(
         msg["id"],
         {
             "app": hass.data[DOMAIN]["name"],
-            "devices": [
-                c.snapshot()
-                for c in loaded
-                if _allowed(hass, connection, c.entry.entry_id, POLICY_READ)
-            ],
+            "devices": [c.snapshot() for c in visible if c.model.kind == KIND_LIGHT],
+            "heaters": [c.snapshot() for c in visible if c.model.kind != KIND_LIGHT],
             # Configured, but not started: usually out of Bluetooth reach.
             "waiting": len(enabled) - len(loaded),
         },
@@ -194,7 +209,7 @@ async def ws_set_follow_sun(hass, connection, msg: dict[str, Any]) -> None:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_set_sidebar(hass, connection, msg: dict[str, Any]) -> None:
-    if (coordinator := _target(hass, connection, msg)) is None:
+    if (coordinator := _target(hass, connection, msg, lamps_only=False)) is None:
         return
     # One shared panel: apply the choice to every entry, then add/remove it.
     for c in _coordinators(hass):
@@ -216,7 +231,7 @@ async def ws_set_sidebar(hass, connection, msg: dict[str, Any]) -> None:
 @websocket_api.async_response
 async def ws_set_gear_panel(hass, connection, msg: dict[str, Any]) -> None:
     """Whether the gear on the integration page opens this panel."""
-    if (coordinator := _target(hass, connection, msg)) is None:
+    if (coordinator := _target(hass, connection, msg, lamps_only=False)) is None:
         return
     for c in _coordinators(hass):
         await c.async_set_gear_panel(msg["enabled"])
@@ -274,7 +289,7 @@ async def ws_set_maintenance(hass, connection, msg: dict[str, Any]) -> None:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_set_tank(hass, connection, msg: dict[str, Any]) -> None:
-    if (coordinator := _target(hass, connection, msg)) is None:
+    if (coordinator := _target(hass, connection, msg, lamps_only=False)) is None:
         return
     await coordinator.async_set_tank(msg["tank"])
     connection.send_result(msg["id"], coordinator.snapshot())
@@ -429,7 +444,7 @@ async def ws_identify(hass, connection, msg: dict[str, Any]) -> None:
 )
 @websocket_api.async_response
 async def ws_reconnect(hass, connection, msg: dict[str, Any]) -> None:
-    if (coordinator := _target(hass, connection, msg)) is None:
+    if (coordinator := _target(hass, connection, msg, lamps_only=False)) is None:
         return
     ok = await coordinator.async_reconnect()
     connection.send_result(msg["id"], {"reconnected": ok, **coordinator.snapshot()})

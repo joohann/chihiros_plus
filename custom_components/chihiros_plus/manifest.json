@@ -13,6 +13,12 @@
     },
     {
       "local_name": "DYWPRO*"
+    },
+    {
+      "local_name": "DYHET*"
+    },
+    {
+      "local_name": "DYH1T*"
     }
   ],
   "codeowners": [
@@ -33,5 +39,5 @@
   "requirements": [
     "bleak-retry-connector>=3.5.0"
   ],
-  "version": "0.9.1"
+  "version": "0.10.0b1"
 }

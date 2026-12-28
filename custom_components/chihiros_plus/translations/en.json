@@ -3,19 +3,19 @@
     "flow_title": "{name}",
     "step": {
       "bluetooth_confirm": {
-        "description": "Add the Chihiros aquarium light {name}?"
+        "description": "Add {name}?"
       },
       "user": {
-        "description": "Select a discovered Chihiros aquarium light.",
+        "description": "Select a discovered Chihiros lamp or heater.",
         "data": {
           "address": "Device"
         }
       }
     },
     "abort": {
-      "no_devices_found": "No unconfigured Chihiros lights found nearby. Make sure the light is powered, in range, and not connected to the My Chihiros app.",
-      "already_configured": "This light is already configured.",
-      "not_a_light": "This Chihiros device is not a lamp and is not supported yet."
+      "no_devices_found": "No new Chihiros lamps or heaters found nearby. Make sure the device is powered, in range, and not connected to the My Chihiros app.",
+      "already_configured": "This device is already configured.",
+      "not_supported": "This Chihiros device is not supported yet."
     }
   },
   "entity": {
@@ -50,6 +50,21 @@
       },
       "unreachable_for": {
         "name": "Unreachable for"
+      },
+      "water_temperature": {
+        "name": "Water temperature"
+      },
+      "heater_power": {
+        "name": "Power"
+      },
+      "configured_power": {
+        "name": "Power setting"
+      },
+      "hours_since_cleaning": {
+        "name": "Heating time since cleaning"
+      },
+      "heating_time": {
+        "name": "Total heating time"
       }
     },
     "binary_sensor": {
@@ -58,6 +73,9 @@
       },
       "state_confirmed": {
         "name": "Output confirmed"
+      },
+      "heater_alarm": {
+        "name": "Alarm"
       }
     },
     "select": {
@@ -195,7 +213,7 @@
     }
   },
   "exceptions": {
-    "not_a_light": {
+    "not_supported": {
       "message": "{name} is not a lamp and is not supported yet. Remove it from this integration; nothing was sent to it."
     }
   }

@@ -56,7 +56,8 @@ async function open({ heaters = [], states = {}, devices = [lamp()], admin = tru
       if (type === "get_curve") return { now_minute: 700, points: [{ m: 0, b: 0, rgbw: [0, 0, 0, 0] }, { m: 1425, b: 50, rgbw: [50, 50, 50, 50] }] };
       if (type === "list_switches") return { switches: [{ entity_id: "switch.co2", name: "CO2" }] };
       if (type === "list_notify_services") return { services: [] };
-      return replies[type] || {};
+      const reply = replies[type];
+      return (typeof reply === "function" ? reply(msg) : reply) || {};
     } },
   };
   await tick();
@@ -254,3 +255,107 @@ test("the heater card is translated and escaped", async () => {
 });
 
 test.after(() => setTimeout(() => process.exit(process.exitCode ?? 0), 50));
+
+// -- changing the heater -----------------------------------------------------
+
+const control = (extra) => ({ target: 25, target_at: ago(5), min: 18, max: 32, big_step: 2, powers: [100, 200], job: null, lost_at: null, ...extra });
+const pick = (p, attrs) => p.$(`[data-heater="heater1"]${attrs}`);
+const press = (p, attrs, times = 1) => { for (let i = 0; i < times; i++) pick(p, attrs).click(); };
+const type = (p, field, value) => { const el = p.$(`input[data-heater][data-field="${field}"]`); el.value = value; el.dispatchEvent(new window.Event("change")); };
+const UP = '[data-field="target"][data-by="1"]';
+
+test("the target has to be copied first, and is never guessed", async () => {
+  const p = await open({ heaters: [heater({ control: control({ target: null }) })] });
+  assert.equal(pick(p, '[data-act="copy"]').disabled, true);
+  assert.equal(pick(p, '[data-act="set"]'), null);
+  type(p, "copy", "25,7");
+  assert.equal(pick(p, '[data-act="copy"]').disabled, false);
+  press(p, '[data-act="copy"]');
+  await tick();
+  assert.equal(p.sent.find((m) => m.type === "heater_copy_target").temperature, 25.7);
+  assert.equal(types(p.sent).includes("heater_set"), false);
+  p.done();
+});
+
+test("nothing is sent until Set is pressed", async () => {
+  const p = await open({ heaters: [heater({ control: control() })] });
+  press(p, UP, 3);
+  assert.match(p.$("#root").textContent, /Now 25\.0 °C/);
+  assert.equal(types(p.sent).includes("heater_set"), false);
+  press(p, '[data-act="cancel"]');
+  assert.equal(pick(p, '[data-act="set"]'), null);
+  press(p, UP, 3);
+  press(p, '[data-act="set"]');
+  await tick();
+  const sent = p.sent.find((m) => m.type === "heater_set");
+  assert.equal(sent.temperature, 25.3);
+  assert.equal("confirmed" in sent || "power" in sent, false);
+  assert.match(p.toast(), /ok Sent/);
+  p.done();
+});
+
+test("a change above 2 degrees warns and is confirmed explicitly", async () => {
+  const p = await open({ heaters: [heater({ control: control() })] });
+  press(p, UP, 20);
+  assert.doesNotMatch(p.$("#root").textContent, /Are you sure/);
+  press(p, UP);
+  assert.match(p.$("#root").textContent, /2\.1 °C warmer than now.*Are you sure/);
+  press(p, '[data-act="set"]');
+  await tick();
+  assert.equal(p.sent.find((m) => m.type === "heater_set").confirmed, true);
+  p.done();
+});
+
+test("a failed change says why and drops the unsent choice", async () => {
+  const shown = heater({ control: control() });
+  const p = await open({ heaters: [shown], replies: { heater_set: () => {
+    Object.assign(shown.control, { target: null, lost_at: 25.2 });
+    throw { code: "heater_lost", message: "x" };
+  } } });
+  press(p, UP, 5);
+  press(p, '[data-act="set"]');
+  await tick();
+  assert.match(p.toast(), /error The connection was lost halfway/);
+  assert.match(p.$("#root").textContent, /lost around 25\.2 °C/);
+  assert.ok(pick(p, '[data-act="copy"]').disabled);
+  p.done();
+});
+
+test("fahrenheit is converted both ways", async () => {
+  const p = await open({ heaters: [heater({ control: control({ target: null }) })],
+    states: { "sensor.water": { attributes: { unit_of_measurement: "°F" } } } });
+  type(p, "copy", "77");
+  press(p, '[data-act="copy"]');
+  await tick();
+  assert.equal(p.sent.find((m) => m.type === "heater_copy_target").temperature, 25);
+  p.done();
+});
+
+test("warnings are off until the user saves limits", async () => {
+  const p = await open({ heaters: [heater({ control: control(), limits: null })] });
+  assert.equal(pick(p, '[data-field="low"]'), null);
+  const on = pick(p, '[data-field="on"]');
+  on.checked = true;
+  on.dispatchEvent(new window.Event("change"));
+  press(p, '[data-field="high"][data-by="-1"]');
+  press(p, '[data-act="limits"]');
+  await tick();
+  const sent = p.sent.find((m) => m.type === "heater_limits");
+  assert.deepEqual(sent.limits, { low: 23, high: 27.5, silent: true });
+  assert.equal(sent.service, null);
+  p.done();
+});
+
+test("water outside the limits moves the heater to the top", async () => {
+  const p = await open({ heaters: [heater({ control: control(), limits: { low: 23, high: 24.5, silent: true }, warnings: ["warm"] })] });
+  assert.ok(p.$("#root .card").classList.contains("hcard"));
+  assert.match(p.$(".halarm").textContent, /Water warmer than 24\.5 °C/);
+  p.done();
+});
+
+test("a household member can set the target but not the limits", async () => {
+  const p = await open({ admin: false, heaters: [heater({ control: control(), limits: null })] });
+  assert.ok(pick(p, UP));
+  assert.equal(pick(p, '[data-field="on"]'), null);
+  p.done();
+});

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PANEL_JS = [ROOT / "frontend" / name for name in ("chihiros-panel.js", "heater-card.js")]
+PANEL_JS = [ROOT / "frontend" / name for name in ("chihiros-panel.js", "heater-card.js", "heater-controls.js")]
 TRANSLATIONS = ROOT / "frontend" / "translations"
 BASE_LANGUAGE = "en"
 
@@ -30,6 +30,8 @@ NOTICE_PATTERN = re.compile(r"""["'](problem_[a-z0-9_]+)["']""")
 
 # Backend texts: self.messages.msg("key" ...) and its ternary form.
 MSG_PATTERN = re.compile(r"""\bmsg\(\s*["']([a-z0-9_]+)["'](?:\s+if\s[^,)]*?\selse\s+["']([a-z0-9_]+)["'])?""", re.S)
+# The same with a prefix: messages.msg(f"heaterwarn_{kind}" ...).
+MSG_PREFIX_PATTERN = re.compile(r"""\bmsg\(\s*f["']([a-z0-9_]+)\{""")
 # programName(k) in the panel.
 PROGRAM_PATTERN = re.compile(r"""\bprogramName\(\s*["']([a-z0-9_]+)["']""")
 
@@ -46,7 +48,7 @@ def used_keys() -> set[str]:
         keys.update(pair)
     # Keys built from a template literal, e.g. t(`status_${status}`): the
     # prefix is checked against the base file by hand below.
-    for prefix in TEMPLATE_PATTERN.findall(source):
+    for prefix in TEMPLATE_PATTERN.findall(source) + MSG_PREFIX_PATTERN.findall(backend):
         keys.update(
             key for key in json.loads((TRANSLATIONS / f"{BASE_LANGUAGE}.json").read_text())
             if key.startswith(prefix)

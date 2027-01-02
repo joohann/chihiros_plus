@@ -14,6 +14,7 @@ from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .devices import KIND_HEATER
 from .entity import ChihirosEntity
 from .protocol import RGBW
 
@@ -40,6 +41,11 @@ async def async_setup_entry(
     hass: HomeAssistant, entry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    if coordinator.model.kind == KIND_HEATER:
+        from .heater_entities import HeaterTargetNumber
+
+        async_add_entities([HeaterTargetNumber(coordinator)])
+        return
     async_add_entities(ChihirosChannelNumber(coordinator, desc) for desc in CHANNELS)
 
 

@@ -1,8 +1,8 @@
-"""Read what a Chihiros heater reports. Decoding only: there are no commands.
+"""What a Chihiros heater reports, and how to change its target and power.
 
-The one frame that goes to a heater is the shared status query (see
-``commands.query_status``). Layouts come from TheMicDiet/chihiros-led-control,
-where they were checked against captures of a real Heater Pro (DYHET).
+Layouts come from TheMicDiet/chihiros-led-control, where they were checked
+against captures of a real Heater Pro (DYHET). A user's own setup for a DYH1T
+sends the same temperature-and-power command.
 
 These notifications carry no valid checksum, so a frame is recognised by its
 header, mode and exact length, and impossible values are ignored.
@@ -11,6 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .commands import MessageIdCounter, build_frame, enter_manual_mode
+from .models import CommandId
+
 _HEADER = 0x5B
 _MEASUREMENT = 0x25
 _STATUS = 0x0A
@@ -18,6 +21,14 @@ _POWER = 0x0B
 
 MAX_TEMPERATURE = 60.0
 MAX_POWER = 2000
+
+# The power settings the My Chihiros app offers. On the wire: watts / 10, except
+# that the app sends 9 for its "100 W".
+POWER_CHOICES = (100, 200, 400, 600, 800)
+_APP_100_WATT = 9
+
+_SET_STATE = 0x2B
+_MANUAL = 0  # flag of _SET_STATE: these values are for manual mode
 
 # Bit -> alarm. The names double as translation keys (panel: alarm_<name>).
 ALARMS: dict[int, str] = {
@@ -76,8 +87,39 @@ def parse_heater_frame(data: bytes) -> HeaterFrame | None:
             tuple(name for bit, name in ALARMS.items() if data[14] & bit),
         )
     if mode == _POWER and size == 18:
-        configured = data[12] * 10
+        configured = 100 if data[12] == _APP_100_WATT else data[12] * 10
         if configured > MAX_POWER:
             return None
         return HeaterPower(configured, int.from_bytes(data[13:17], "big"))
     return None
+
+
+def set_state_frames(tenths: int, watts: int, msg_id: MessageIdCounter) -> list[bytes]:
+    """Hold this target (tenths of a °C) all day, with this power.
+
+    Target and power always travel together: there is no way to send just one.
+    Manual mode comes first, as the app does; a stored schedule is not erased.
+    """
+    if not 0 < tenths <= MAX_TEMPERATURE * 10:
+        raise ValueError(f"target {tenths / 10} °C out of range")
+    if not 0 < watts <= MAX_POWER or watts % 10:
+        raise ValueError(f"power {watts} W cannot be sent")
+    power = _APP_100_WATT if watts == 100 else watts // 10
+    whole, tenth = divmod(tenths, 10)
+    return [
+        enter_manual_mode(msg_id),
+        build_frame(
+            CommandId.CMD_5A, _SET_STATE, [_MANUAL, whole, tenth * 10, power], msg_id
+        ),
+    ]
+
+
+def steps(start: int, target: int) -> list[int]:
+    """Every target to send, in tenths of a °C, ending with ``target``.
+
+    The heater ignores larger jumps than about 0.1 °C.
+    """
+    if start == target:
+        return [target]
+    way = 1 if target > start else -1
+    return list(range(start + way, target + way, way))

@@ -41,10 +41,11 @@ def _heater_report(heater: HeaterCoordinator) -> dict[str, Any]:
         "readings": {
             k: v
             for k, v in snapshot.items()
-            if k not in ("name", "entry_id", "temperature_entity", "tank")
+            if k not in ("name", "entry_id", "temperature_entity", "tank", "notify_service")
         },
         "failures_in_a_row": heater.failures,
         "last_error": heater.last_error,
+        "last_change": heater.last_change,
         "frames": [
             {"at": at.isoformat(), "hex": data, "understood": known}
             for at, data, known in heater.frames

@@ -1,9 +1,11 @@
 /**
- * The heater card: water temperature, the last 24 hours, power and alarms.
- * Read-only. Takes a heater snapshot (see heater_coordinator.py) and returns
+ * The heater card: water temperature, the last 24 hours, power, alarms and the
+ * controls (see heater-controls.js). Takes a heater snapshot (see heater_coordinator.py) and returns
  * HTML; it fetches nothing itself.
  */
-export const HEATER_STYLES = `
+import { CONTROL_STYLES, heaterControls } from "./heater-controls.js";
+
+export const HEATER_STYLES = `${CONTROL_STYLES}
   .hname { font-weight:600; font-size:14.5px; }
   .hcard.alarm { border:1.5px solid var(--error-color,#d8434f); }
   .beta { font-size:11px; font-weight:700; color:var(--secondary-text-color); border:1px solid var(--divider-color); border-radius:999px; padding:2px 8px; }
@@ -34,9 +36,9 @@ const DAY = 864e5;
 // These can wait; the others move the card to the top.
 const CAN_WAIT = ["needs_cleaning", "power_too_low"];
 
-/** An alarm that needs attention now, from a report that is still current. */
+/** An alarm that needs attention now, or water outside the user's own limits. */
 export const isUrgent = (h) =>
-  !!h.status_fresh && (h.alarms || []).some((a) => !CAN_WAIT.includes(a.key));
+  (h.warnings || []).length > 0 || !!h.status_fresh && (h.alarms || []).some((a) => !CAN_WAIT.includes(a.key));
 
 /** Home Assistant's history answer for one sensor -> [{at, v}], oldest first. */
 export function toPoints(states, now = Date.now()) {
@@ -101,6 +103,7 @@ export function heaterCard(h, ctx) {
   const { t, esc } = ctx;
   const live = !!h.measurement_fresh, status = !!h.status_fresh;
   const alarms = status ? h.alarms || [] : [];
+  const warnings = h.limits ? h.warnings || [] : [];
   const state = !live || h.power == null ? ["", "unknown"]
     : h.power > 0 ? ["heat", "heating"] : ["", "idle"];
   const watts = (v) => (v == null ? "–" : `${v} W`);
@@ -110,6 +113,8 @@ export function heaterCard(h, ctx) {
   return `<section class="card hcard ${isUrgent(h) ? "alarm" : ""} ${live ? "" : "stale"}">
     <div class="herotop"><span class="now"><span class="hname">${esc(ctx.name || t("heater_title"))}</span><span class="beta">${esc(t("heater_beta"))}</span></span>
       <span class="hstate ${state[0]}"><i></i>${esc(t(`heaterstate_${state[1]}`))}</span></div>
+    ${warnings.map((w) => `<div class="halarm" role="alert"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${WARNING_PATH}"/></svg>
+      <span><b>${esc(t(`heaterlimit_${w}`, { limit: ctx.temp(w === "cold" ? h.limits.low : h.limits.high) }))}</b>${esc(t(`heaterlimithelp_${w}`))}</span></div>`).join("")}
     ${alarms.map((a) => `<div class="halarm ${CAN_WAIT.includes(a.key) ? "mild" : ""}" role="alert"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${WARNING_PATH}"/></svg>
       <span><b>${esc(t(`alarm_${a.key}`))}</b>${esc(t(`alarmhelp_${a.key}`))} ${esc(t("heater_alarm_since", { time: ctx.clock(a.since) }))}</span></div>`).join("")}
     <div class="hmain">
@@ -121,6 +126,7 @@ export function heaterCard(h, ctx) {
       <div class="htile"><b>${watts(h.configured_power)}</b><span>${esc(t("heater_power_setting"))}</span></div>
       <div class="htile"><b>${h.hours_since_cleaning == null ? "–" : esc(t("heater_hours", { n: h.hours_since_cleaning }))}</b><span>${esc(t("heater_since_cleaning"))}</span></div>
     </div>
-    ${alarms.length ? "" : `<div class="hfoot"><span class="${status ? "ok" : "warn"}">${esc(t(status ? "heater_no_alarms" : "heater_alarms_unknown"))}</span></div>`}
+    ${alarms.length || warnings.length ? "" : `<div class="hfoot"><span class="${status ? "ok" : "warn"}">${esc(t(status ? "heater_no_alarms" : "heater_alarms_unknown"))}</span></div>`}
+    ${heaterControls(h, ctx)}
     <p class="hnote">${esc(t("heater_note", { n: h.interval_minutes }))}</p></section>`;
 }

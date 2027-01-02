@@ -21,8 +21,9 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .coordinator import ChihirosCoordinator
-from .devices import KIND_LIGHT
-from .heater_coordinator import HeaterCoordinator
+from .devices import KIND_HEATER, KIND_LIGHT
+from .heater_coordinator import HeaterCoordinator, HeaterSetError
+from .heater_limits import Limits
 from .protocol import RGBW
 
 # What list_switches offers. Anything else (a lock, a cover) is refused.
@@ -56,6 +57,9 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_emergency_off)
     websocket_api.async_register_command(hass, ws_reconnect)
     websocket_api.async_register_command(hass, ws_identify)
+    websocket_api.async_register_command(hass, ws_heater_copy_target)
+    websocket_api.async_register_command(hass, ws_heater_set)
+    websocket_api.async_register_command(hass, ws_heater_limits)
 
 
 def _coordinators(hass: HomeAssistant) -> list[ChihirosCoordinator | HeaterCoordinator]:
@@ -93,6 +97,7 @@ def _target(
     policy: str = POLICY_CONTROL,
     *,
     lamps_only: bool = True,
+    heaters_only: bool = False,
 ) -> ChihirosCoordinator | HeaterCoordinator | None:
     """The device a command is for; answers with an error and None otherwise.
 
@@ -103,7 +108,11 @@ def _target(
         entry is None
         or entry.domain != DOMAIN
         or getattr(entry, "runtime_data", None) is None
-        or (lamps_only and entry.runtime_data.model.kind != KIND_LIGHT)
+        or (heaters_only and entry.runtime_data.model.kind != KIND_HEATER)
+        or (
+            lamps_only and not heaters_only
+            and entry.runtime_data.model.kind != KIND_LIGHT
+        )
     ):
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Unknown device")
         return None
@@ -493,3 +502,77 @@ async def ws_test_notify(hass, connection, msg: dict[str, Any]) -> None:
     if (coordinator := _target(hass, connection, msg)) is None:
         return
     connection.send_result(msg["id"], {"sent": await coordinator.async_test_notify()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "chihiros_plus/heater_copy_target",
+        vol.Required("entry_id"): str,
+        vol.Required("temperature"): vol.Coerce(float),
+    }
+)
+@callback
+def ws_heater_copy_target(hass, connection, msg: dict[str, Any]) -> None:
+    """Note the target the user reads on the heater's display; sends nothing."""
+    if (heater := _target(hass, connection, msg, heaters_only=True)) is None:
+        return
+    try:
+        heater.async_copy_target(msg["temperature"])
+    except HeaterSetError as err:
+        connection.send_error(msg["id"], err.key, err.key)
+        return
+    connection.send_result(msg["id"], heater.snapshot())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "chihiros_plus/heater_set",
+        vol.Required("entry_id"): str,
+        vol.Optional("temperature"): vol.Coerce(float),
+        vol.Optional("power"): int,
+        vol.Optional("confirmed", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_heater_set(hass, connection, msg: dict[str, Any]) -> None:
+    """Change target and/or power. Answers when it is done, or why it failed."""
+    if (heater := _target(hass, connection, msg, heaters_only=True)) is None:
+        return
+    try:
+        await heater.async_set(
+            msg.get("temperature"), msg.get("power"), confirmed=msg["confirmed"]
+        )
+    except HeaterSetError as err:
+        connection.send_error(msg["id"], err.key, err.key)
+        return
+    connection.send_result(msg["id"], heater.snapshot())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "chihiros_plus/heater_limits",
+        vol.Required("entry_id"): str,
+        # None switches the warnings off.
+        vol.Required("limits"): vol.Any(
+            None,
+            {
+                vol.Required("low"): vol.Coerce(float),
+                vol.Required("high"): vol.Coerce(float),
+                vol.Required("silent"): bool,
+            },
+        ),
+        vol.Required("service"): vol.Any(None, str),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heater_limits(hass, connection, msg: dict[str, Any]) -> None:
+    if (heater := _target(hass, connection, msg, heaters_only=True)) is None:
+        return
+    try:
+        limits = Limits(**msg["limits"]) if msg["limits"] else None
+    except ValueError as err:
+        connection.send_error(msg["id"], "heater_limits_invalid", str(err))
+        return
+    await heater.async_set_limits(limits, msg["service"])
+    connection.send_result(msg["id"], heater.snapshot())

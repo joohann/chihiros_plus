@@ -5,6 +5,7 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .devices import KIND_HEATER
 from .engine import PRESETS
 from .entity import ChihirosEntity
 
@@ -15,6 +16,11 @@ _OPTIONS = list(PRESETS.keys())
 async def async_setup_entry(
     hass: HomeAssistant, entry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
+    if entry.runtime_data.model.kind == KIND_HEATER:
+        from .heater_entities import HeaterPowerSelect
+
+        async_add_entities([HeaterPowerSelect(entry.runtime_data)])
+        return
     async_add_entities([ChihirosProgramSelect(entry.runtime_data)])
 
 

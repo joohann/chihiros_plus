@@ -105,7 +105,13 @@ def _platforms(entry: ConfigEntry):
     from homeassistant.const import Platform
 
     if entry.runtime_data.model.kind == "heater":
-        return [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
+        return [
+            Platform.SENSOR,
+            Platform.BINARY_SENSOR,
+            Platform.NUMBER,
+            Platform.SELECT,
+            Platform.BUTTON,
+        ]
     return [
         Platform.LIGHT,
         Platform.SENSOR,
@@ -124,7 +130,7 @@ def _turn_into_heater(hass: HomeAssistant, entry: ConfigEntry, model) -> None:
     """
     from homeassistant.helpers import entity_registry as er
 
-    _LOGGER.warning("%s is a heater, not a lamp; it is now read-only", entry.title)
+    _LOGGER.warning("%s is a heater, not a lamp; it gets no lamp commands any more", entry.title)
     registry = er.async_get(hass)
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
         registry.async_remove(entity.entity_id)

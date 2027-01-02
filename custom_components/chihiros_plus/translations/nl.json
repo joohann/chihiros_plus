@@ -76,6 +76,9 @@
       },
       "heater_alarm": {
         "name": "Alarm"
+      },
+      "heater_warning": {
+        "name": "Temperatuurwaarschuwing"
       }
     },
     "select": {
@@ -94,6 +97,9 @@
           "algae_protection_early": "Algenbescherming (beginfase)",
           "blackout": "Verduistering"
         }
+      },
+      "heater_power_setting": {
+        "name": "Maximaal vermogen"
       }
     },
     "number": {
@@ -108,6 +114,9 @@
       },
       "white": {
         "name": "Wit"
+      },
+      "heater_target": {
+        "name": "Doeltemperatuur"
       }
     },
     "button": {
@@ -215,6 +224,33 @@
   "exceptions": {
     "not_supported": {
       "message": "{name} is geen lamp en wordt nog niet ondersteund. Verwijder het uit deze integratie; er is niets naartoe gestuurd."
+    },
+    "heater_busy": {
+      "message": "De heater wordt nog ingesteld. Wacht even."
+    },
+    "heater_target_unknown": {
+      "message": "Neem eerst in het paneel de doeltemperatuur over van het display van de heater."
+    },
+    "heater_big_step": {
+      "message": "Dat is meer dan 2 °C in één keer. Neem kleinere stappen of bevestig het in het paneel."
+    },
+    "heater_out_of_range": {
+      "message": "Kies een doeltemperatuur tussen 18 en 32 °C."
+    },
+    "heater_power_not_offered": {
+      "message": "De heater heeft dit vermogen nooit gemeld en ondersteunt het misschien niet."
+    },
+    "heater_no_answer": {
+      "message": "De heater gaf het vermogen niet door, dus er is niets gewijzigd. Probeer het opnieuw."
+    },
+    "heater_not_reached": {
+      "message": "De heater was niet bereikbaar, dus er is niets gewijzigd. Sluit de My Chihiros-app en probeer het opnieuw."
+    },
+    "heater_lost": {
+      "message": "De verbinding viel halverwege weg. Kijk op het display van de heater en neem de doeltemperatuur in het paneel opnieuw over."
+    },
+    "heater_power_unconfirmed": {
+      "message": "De heater bevestigde het nieuwe vermogen niet. Controleer het display."
     }
   }
 }

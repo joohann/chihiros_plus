@@ -18,9 +18,11 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     if coordinator.model.kind == KIND_HEATER:
-        from .heater_entities import HeaterAlarmBinarySensor
+        from .heater_entities import HeaterAlarmBinarySensor, HeaterWarningBinarySensor
 
-        async_add_entities([HeaterAlarmBinarySensor(coordinator)])
+        async_add_entities(
+            [HeaterAlarmBinarySensor(coordinator), HeaterWarningBinarySensor(coordinator)]
+        )
         return
     async_add_entities(
         [ChihirosConnectedBinarySensor(coordinator), ChihirosConfirmedBinarySensor(coordinator)]

@@ -14,6 +14,7 @@
 // waarheid; ditzelfde bestand staat in elke Majikan-integratie.
 import "./majikan-donate.js";
 import { HEATER_STYLES, heaterCard, isUrgent, toPoints, valueAt } from "./heater-card.js";
+import { nextValue, shownLimits, typedToC } from "./heater-controls.js";
 
 // Programs grouped by purpose. Keys only: names come from the language files.
 const PROGRAM_GROUPS = [
@@ -81,6 +82,7 @@ class ChihirosPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._devices = [];
     this._heaters = [];
+    this._heaterEdit = {};         // heater entry_id -> choices not sent yet
     this._history = {};            // heater entry_id -> { at, points }
     this._curve = null;
     this._selected = null;
@@ -142,6 +144,7 @@ class ChihirosPanel extends HTMLElement {
       // Don't refresh mid-action or right after the user touched something —
       // it would wipe the optimistic highlight before the server confirms.
       if (this._busy || Date.now() - this._lastInteraction < 4000) return;
+      if (this.shadowRoot.activeElement?.matches("input[data-heater]")) return;   // typing
       this._load();
     }, 15000);
   }
@@ -257,11 +260,15 @@ class ChihirosPanel extends HTMLElement {
     const entity = ((this._hass && this._hass.states) || {})[h.temperature_entity];
     const unit = (entity && entity.attributes && entity.attributes.unit_of_measurement) || "°C";
     const locale = (this._hass.locale && this._hass.locale.language) || this._hass.language || "en";
-    const c = h.temperature;
+    const num = (v) => Number(v).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const shown = (c) => (unit === "°F" ? c * 1.8 + 32 : c);
     return {
-      t, esc, unit,
-      num: (v) => Number(v).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
-      temperature: c == null ? null : unit === "°F" ? c * 1.8 + 32 : c,
+      t, esc, unit, num,
+      temperature: h.temperature == null ? null : shown(h.temperature),
+      temp: (c) => `${num(shown(c))} ${unit}`,
+      edit: this._heaterEdit[h.entry_id],
+      admin: this._isAdmin(),
+      services: this._notifyServices || [],
       points: (this._history[h.entry_id] || {}).points,
       ago: (iso) => this._fmtDur((Date.now() - new Date(iso).getTime()) / 1000),
       clock: (iso) => this._fmtWhen(iso),
@@ -270,6 +277,16 @@ class ChihirosPanel extends HTMLElement {
   }
 
   _bindHeaters() {
+    this.shadowRoot.querySelectorAll("[data-heater]").forEach((el) => {
+      const h = this._heaters.find((x) => x.entry_id === el.dataset.heater);
+      if (!h) return;
+      if (el.tagName === "BUTTON") {
+        el.addEventListener("click", () => (el.dataset.act ? this._heaterAct(h, el.dataset.act) : this._heaterField(h, el)));
+      } else {
+        el.addEventListener("input", () => { this._lastInteraction = Date.now(); });
+        el.addEventListener("change", () => this._heaterField(h, el));
+      }
+    });
     this.shadowRoot.querySelectorAll("[data-heater-chart]").forEach((svg) => {
       const h = this._heaters.find((x) => x.entry_id === svg.dataset.heaterChart);
       const tip = svg.parentElement.querySelector(".hovertip");
@@ -288,6 +305,82 @@ class ChihirosPanel extends HTMLElement {
       });
       svg.addEventListener("pointerleave", () => { tip.hidden = true; });
     });
+  }
+
+  // A choice in the heater card: kept here until the user sends or cancels it.
+  _heaterField(h, el) {
+    this._lastInteraction = Date.now();
+    const edit = (this._heaterEdit[h.entry_id] = this._heaterEdit[h.entry_id] || {});
+    const { field, by } = el.dataset;
+    if (["on", "silent", "service", "low", "high"].includes(field)) {
+      const limits = shownLimits(h, edit);
+      limits[field] = el.type === "checkbox" ? el.checked : field === "service" ? el.value
+        : nextValue(h, field, limits[field], this._heaterChange(h, el));
+      edit.limits = limits;
+    } else if (field === "power") {
+      edit.power = Number(el.value);
+    } else {
+      const now = field === "target" ? edit.target ?? h.control.target : edit[field];
+      edit[field] = nextValue(h, field, now, this._heaterChange(h, el));
+    }
+    this._render();
+    // The card was drawn again: put the keyboard back where it was.
+    const again = [...this.shadowRoot.querySelectorAll("[data-heater]")].find((x) =>
+      x.dataset.heater === h.entry_id && x.dataset.field === field && x.dataset.by === by);
+    if (again && el.tagName === "BUTTON") again.focus({ preventScroll: true });
+  }
+
+  _heaterChange(h, el) {
+    if (el.dataset.by) return { by: Number(el.dataset.by) };
+    return { value: typedToC(el.value, this._heaterContext(h, 1).unit) };
+  }
+
+  async _heaterAct(h, act) {
+    this._lastInteraction = Date.now();
+    const id = h.entry_id, edit = this._heaterEdit[id] || {};
+    const send = (type, data) => this._ws({ type: `chihiros_plus/${type}`, entry_id: id, ...data });
+    const limits = edit.limits;
+    if (act === "recopy") this._heaterEdit[id] = { limits, copying: true };
+    else if (act === "cancel") this._heaterEdit[id] = { limits };
+    else if (act === "limits_cancel") this._heaterEdit[id] = { ...edit, limits: undefined };
+    else if (act === "copy") {
+      if (await this._heaterSend(send("heater_copy_target", { temperature: edit.copy }), t("toast_heater_copied"))) this._heaterEdit[id] = { limits };
+    } else if (act === "limits") {
+      const { on, low, high, silent, service } = limits;
+      const ok = await this._heaterSend(send("heater_limits", {
+        limits: on ? { low, high, silent } : null, service: service || null,
+      }), t("toast_heater_limits"));
+      if (ok) this._heaterEdit[id] = { ...this._heaterEdit[id], limits: undefined };
+    } else if (act === "set") {
+      const target = edit.target ?? h.control.target, data = { temperature: target };
+      if (edit.power != null && edit.power !== h.configured_power) data.power = edit.power;
+      // The user has just read the size of this change above the button.
+      if (Math.abs(target - h.control.target) > h.control.big_step) data.confirmed = true;
+      h.control.job = { start: h.control.target, reached: h.control.target, target };
+      this._render();
+      let running = true;
+      const sent = this._heaterSend(send("heater_set", data), t("toast_heater_set")).finally(() => { running = false; });
+      while (running) {
+        await Promise.race([sent, this._sleep(1000)]);
+        if (running) await this._load();
+      }
+      // Gone either way: after a failure the card shows where the heater is now.
+      this._heaterEdit[id] = { limits: (this._heaterEdit[id] || {}).limits };
+    }
+    if (["copy", "limits", "set"].includes(act)) await this._load();
+    this._render();
+  }
+
+  async _heaterSend(request, done) {
+    try {
+      await request;
+      this._toast(done, "ok");
+      return true;
+    } catch (err) {
+      const known = err && String(err.code || "").startsWith("heater_");
+      this._toast(known ? t(`heatererr_${err.code}`) : t("toast_save_failed"), "error");
+      return false;
+    }
   }
 
   _heaterRow(h) {

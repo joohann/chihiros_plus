@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.10.0b2: set the heater, and your own warnings (beta)
+
+**At your own risk: not tested on a real heater yet.** Keep a separate
+thermometer in the tank, stay nearby the first time and start with 0.1 or
+0.2 °C.
+
+- **Set the target temperature** (18 to 32 °C) and the maximum power, in the
+  panel or with the new *Target temperature* and *Maximum power* entities.
+- **Copy the target once first.** The heater does not report its target, so
+  nothing can be set until you have entered what its display shows. Copying
+  sends nothing.
+- **Small steps.** The heater is known to ignore large jumps, so a change is
+  sent in steps of 0.1 °C. More than 2 °C at once has to be confirmed in the
+  panel, and is refused from automations.
+- **No wrong target left behind.** When the connection drops halfway, the target
+  becomes unknown until you copy it again.
+- **Only power settings this heater has reported.** The maximum differs per
+  model. To unlock a higher one, set it once in the My Chihiros app.
+- **Setting selects manual mode.** A schedule in the heater stops running; it is
+  not erased.
+- **Your own limits.** A notice, and if you like a push, when the water gets
+  colder or warmer than you want, or when there is no reading for 30 minutes.
+  For automations there is the *Temperature warning* sensor. A warning never
+  switches the heater off.
+
 ## v0.10.0b1: Heater Pro, read-only (beta)
 
 **Not tested on a real heater by us yet.** The protocol comes from

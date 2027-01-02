@@ -76,6 +76,9 @@
       },
       "heater_alarm": {
         "name": "Alarm"
+      },
+      "heater_warning": {
+        "name": "Temperature warning"
       }
     },
     "select": {
@@ -94,6 +97,9 @@
           "algae_protection_early": "Algae Protection (early stage)",
           "blackout": "Blackout"
         }
+      },
+      "heater_power_setting": {
+        "name": "Maximum power"
       }
     },
     "number": {
@@ -108,6 +114,9 @@
       },
       "white": {
         "name": "White"
+      },
+      "heater_target": {
+        "name": "Target temperature"
       }
     },
     "button": {
@@ -215,6 +224,33 @@
   "exceptions": {
     "not_supported": {
       "message": "{name} is not a lamp and is not supported yet. Remove it from this integration; nothing was sent to it."
+    },
+    "heater_busy": {
+      "message": "The heater is still being changed. Wait a moment."
+    },
+    "heater_target_unknown": {
+      "message": "First copy the target temperature from the heater's display in the panel."
+    },
+    "heater_big_step": {
+      "message": "That is more than 2 °C at once. Use smaller steps, or confirm it in the panel."
+    },
+    "heater_out_of_range": {
+      "message": "Choose a target between 18 and 32 °C."
+    },
+    "heater_power_not_offered": {
+      "message": "The heater has never reported this power, so it may not support it."
+    },
+    "heater_no_answer": {
+      "message": "The heater did not report its power, so nothing was changed. Try again."
+    },
+    "heater_not_reached": {
+      "message": "Couldn't reach the heater, so nothing was changed. Close the My Chihiros app and try again."
+    },
+    "heater_lost": {
+      "message": "The connection was lost halfway. Check the heater's display and copy the target again in the panel."
+    },
+    "heater_power_unconfirmed": {
+      "message": "The heater did not confirm the new power. Check its display."
     }
   }
 }

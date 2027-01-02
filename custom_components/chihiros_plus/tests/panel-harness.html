@@ -13,6 +13,7 @@
     &lang=en       panel language (default nl)
     &settings=connection   open the settings dialog on a section
     &heater=ok|alarm|offline|only   add a heater
+    &control=first|lost|busy|hot    state of its controls (default: target known)
 -->
 <style>
   :root {
@@ -85,10 +86,19 @@ const heater = {
   entry_id: "heater1", name: "DYHET-TEST-0001", model: "Heater Pro", tank: null, connection: "connected", rssi: -63,
   interval_minutes: 5, temperature: 24.8, temperature_entity: "sensor.water", measured_at: ago(2),
   measurement_fresh: true, status_fresh: true, power: 120, configured_power: 200, hours_since_cleaning: 203,
-  alarms: [], sidebar: true, gear_panel: true, version: "0.10.0b1",
+  alarms: [], sidebar: true, gear_panel: true, version: "0.10.0b2",
   ...(heaterState === "alarm" ? { power: 0, alarms: [{ key: "insufficient_water", since: ago(12) }, { key: "needs_cleaning", since: ago(600) }] } : {}),
   ...(heaterState === "offline" ? { connection: "offline", measurement_fresh: false, status_fresh: false, measured_at: ago(43) } : {}),
 };
+const control = q.get("control");
+heater.control = {
+  target: control === "first" || control === "lost" ? null : 25, target_at: ago(95), min: 18, max: 32, big_step: 2,
+  powers: [100, 200], job: control === "busy" ? { start: 25, reached: 25.7, target: 26 } : null, lost_at: control === "lost" ? 25.7 : null,
+};
+heater.limits = control === "first" ? null : { low: 23, high: control === "hot" ? 24.5 : 28, silent: true };
+heater.warnings = control === "hot" ? ["warm"] : [];
+heater.notify_service = null;
+const fail = (code) => { throw { code, message: code }; };
 const water = Array.from({ length: 96 }, (_, i) => ({
   s: i > 40 && i < 44 ? "unavailable" : (24.7 + 0.32 * Math.sin(i / 7.4 + 0.6) + 0.06 * Math.sin(i / 2.1)).toFixed(1),
   lu: Date.now() / 1000 - (95 - i) * 900 - 120,
@@ -99,6 +109,19 @@ const replies = {
   "chihiros_plus/get_curve": () => ({ program_key: device.program_key, program_name: device.program_name, now_minute: 760, points }),
   "chihiros_plus/list_notify_services": () => ({ services: [{ service: "notify.mobile_app_phone", name: "iPhone" }] }),
   "chihiros_plus/list_switches": () => ({ switches: [{ entity_id: "input_boolean.nachtmodus", name: "Nachtmodus" }] }),
+  "chihiros_plus/heater_copy_target": (m) => { Object.assign(heater.control, { target: m.temperature, target_at: ago(0), lost_at: null }); return heater; },
+  "chihiros_plus/heater_limits": (m) => { heater.limits = m.limits; heater.notify_service = m.service; return heater; },
+  "chihiros_plus/heater_set": async (m) => {
+    const c = heater.control, start = c.target;
+    if (Math.abs(m.temperature - start) > c.big_step && !m.confirmed) fail("heater_big_step");
+    for (let i = 1; i <= 10; i++) {
+      c.job = { start, reached: Math.round((start + (m.temperature - start) * i / 10) * 10) / 10, target: m.temperature };
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    Object.assign(c, { job: null, target: m.temperature, target_at: ago(0) });
+    if (m.power) heater.configured_power = m.power;
+    return heater;
+  },
   "chihiros_plus/set_sidebar": (m) => { device.sidebar = m.enabled; return device; },
   "chihiros_plus/set_gear_panel": (m) => { device.gear_panel = m.enabled; return device; },
 };
